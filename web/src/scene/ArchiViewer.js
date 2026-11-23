@@ -15,6 +15,8 @@ import { buildFacade, buildEntrance } from './facade.js';
 import { buildInterior } from './interior.js';
 import { buildRoof } from './roof.js';
 import { buildSite } from './site.js';
+import { buildReferenceScene } from './reference.js';
+import { disposeComponentGroup, mountHunyuanComponents } from './components.js';
 
 // Material bucket → node label, so the tree reads like a construction model
 const MAT_LABEL = {
@@ -169,7 +171,7 @@ export class ArchiViewer {
     window.addEventListener('pointerup', this._onSectionUp);
     window.addEventListener('pointercancel', this._onSectionUp);
 
-    this.options = { roof: true, labels: false, isolate: 0, explode: false, explodeSpread: 3.8, explodeLift: 1.8, explodeAngle: 45, time: 'day', context: true, wireframe: false, peel: false, glow: false };
+    this.options = { roof: true, labels: false, isolate: 0, explode: false, explodeSpread: 3.8, explodeLift: 1.8, explodeAngle: 45, time: 'day', context: true, reference: true, wireframe: false, peel: false, glow: false };
     this.section = { enabled: false, axis: 'z', offset: 50, flip: false, cap: true, angle: 0, drawMode: false };
     this.sectionRange = { x: [0, 1], y: [0, 1], z: [0, 1] };
     this.sectionPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
@@ -195,6 +197,9 @@ export class ArchiViewer {
     this.roofGroup = null;
     this.labelsGroup = null;
     this.glowGroup = null;
+    this.referenceGroup = null;
+    this.referenceInfo = null;
+    this.componentGroup = null;
     this.contextGroup = null;
     this.siteGroup = null;
     this.explode = 0;
@@ -298,6 +303,8 @@ export class ArchiViewer {
   setSpec(spec) {
     if (!spec || !spec.floors?.length) return;
     this.spec = spec;
+    disposeComponentGroup(this.componentGroup);
+    this.componentGroup = null;
     this.disposeBuilding();
     this.disposeConnectivity();
     this.shellMeshes = [];
@@ -384,6 +391,34 @@ export class ArchiViewer {
     building.add(rg);
     this.roofGroup = rg;
 
+    // ---- reference reconstruction layer (stilts, deck, water, props)
+    const referenceBatch = new Batch();
+    const referenceExtras = [];
+    const referenceInfo = buildReferenceScene({
+      batch: referenceBatch,
+      spec,
+      wx,
+      wz,
+      mats: this.mats,
+      extras: referenceExtras,
+    });
+    if (referenceInfo) {
+      const refGroup = new THREE.Group();
+      const refNode = this.registerNode(buildingNode, refGroup, '参考图构件', { id: 'reference', type: 'group' });
+      this.addBatches(refGroup, referenceBatch, refNode);
+      referenceExtras.forEach((o, i) => {
+        if (!o) return;
+        refGroup.add(o);
+        this.registerNode(refNode, o, o.name || `参考图构件 ${i + 1}`, { id: `reference-extra-${i}`, type: o.type === 'Group' ? 'group' : 'mesh' });
+      });
+      building.add(refGroup);
+      this.referenceGroup = refGroup;
+      this.referenceInfo = referenceInfo;
+    } else {
+      this.referenceGroup = null;
+      this.referenceInfo = null;
+    }
+
     extras.forEach((o, i) => {
       if (!o) return;
       building.add(o);
@@ -401,6 +436,8 @@ export class ArchiViewer {
 
     this.root.add(building);
     this.building = building;
+    this.componentGroup = null;
+    if (referenceInfo) this.mountComponents(spec, referenceInfo, wx, wz);
 
     this.contextGroup = this.buildContext(spec, wx, wz);
     const contextNode = this.registerNode(this.tree, this.contextGroup, '周边建筑', { id: 'context', type: 'group' });
@@ -427,6 +464,26 @@ export class ArchiViewer {
     this.applyOptions();
     this.frame();
     this.notify();
+  }
+
+  async mountComponents(spec, referenceInfo, wx, wz) {
+    try {
+      const group = await mountHunyuanComponents({ spec, referenceInfo, wx, wz });
+      if (!group) return;
+      if (this.spec !== spec || !this.referenceGroup) return;
+      this.componentGroup = group;
+      this.root.add(group);
+      group.visible = this.options.reference !== false;
+      const refNode = this.nodeMap.get('reference');
+      this.registerNode(refNode || this.buildingNode || this.tree, group, '混元3D组件', { id: 'hunyuan-components', type: 'group' });
+      group.children.forEach((obj, i) => {
+        this.registerNode(this.nodeMap.get('hunyuan-components'), obj, obj.name || `混元组件 ${i + 1}`, { id: `hunyuan-${i}`, type: 'group' });
+      });
+      this.applyOptions();
+      this.notify();
+    } catch (err) {
+      console.warn('[hunyuan] 组件挂载失败，保留程序化回退', err);
+    }
   }
 
   /**
@@ -660,10 +717,13 @@ export class ArchiViewer {
   }
 
   applyOptions() {
-    const { roof, labels, isolate, context, peel } = this.options;
+    const { roof, labels, isolate, context, peel, reference } = this.options;
     const roofIsolate = this.roofGroup?.userData?.isolateLevel ?? 99;
     if (this.roofGroup) this.roofGroup.visible = roof && !peel && (!isolate || isolate >= roofIsolate);
-    if (this.contextGroup) this.contextGroup.visible = context;
+    if (this.referenceGroup) this.referenceGroup.visible = reference !== false;
+    if (this.componentGroup) this.componentGroup.visible = reference !== false && !!this.spec?.referenceScene;
+    if (this.contextGroup) this.contextGroup.visible = context && !(this.spec?.referenceScene && reference !== false);
+    if (this.siteGroup) this.siteGroup.visible = !(this.spec?.referenceScene && reference !== false);
     this.floorGroups.forEach((g) => { g.visible = !isolate || g.userData.level === isolate; });
     if (this.labelsGroup) {
       const show = labels && !this.section.enabled;
@@ -1315,6 +1375,45 @@ export class ArchiViewer {
     return { tree: this.serializeNode(this.tree), selected: this.selected };
   }
 
+  /** Component library: show / hide one Hunyuan asset by manifest key. */
+  setComponentVisible(key, visible) {
+    const node = this.componentGroup?.children.find((c) => c.userData.componentKey === key);
+    if (!node) return false;
+    node.visible = Boolean(visible);
+    if (this.spec?.referenceScene && this.options.reference !== false) this.componentGroup.visible = true;
+    this.notify();
+    return true;
+  }
+
+  /** Frame a component in the viewport and highlight its bounds. */
+  focusComponent(key) {
+    const node = this.componentGroup?.children.find((c) => c.userData.componentKey === key);
+    if (!node) return false;
+    if (!node.visible) {
+      node.visible = true;
+      if (this.componentGroup) this.componentGroup.visible = true;
+    }
+    const box = new THREE.Box3().setFromObject(node);
+    if (box.isEmpty()) return false;
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    const radius = Math.max(size.x, size.y, size.z, 0.6) * 1.9;
+    this.controls.target.copy(center);
+    this.camera.position.copy(center).add(new THREE.Vector3(radius * 1.25, radius * 0.9, radius * 1.25));
+    this.controls.update();
+    this.renderer.render(this.scene, this.camera);
+    this.notify();
+    return true;
+  }
+
+  componentStates() {
+    return (this.componentGroup?.children || []).map((c) => ({
+      key: c.userData.componentKey || null,
+      name: c.name,
+      visible: c.visible,
+    }));
+  }
+
   getNode(id) {
     return this.nodeMap.get(id) || null;
   }
@@ -1534,7 +1633,11 @@ export class ArchiViewer {
   // ----------------------------------------------------------------- camera
   frame(view = 'iso') {
     if (!this.spec) return;
-    const box = new THREE.Box3().setFromObject(this.building || this.root);
+    const box = new THREE.Box3();
+    (this.building || this.root).traverse((o) => {
+      if (o.isMesh && o.visible && !o.userData?.ignoreFrame) box.expandByObject(o);
+    });
+    if (box.isEmpty()) box.setFromObject(this.building || this.root);
     const center = box.getCenter(new THREE.Vector3());
     const size = box.getSize(new THREE.Vector3());
     const radius = Math.max(8, size.length() / 2);
@@ -1627,6 +1730,9 @@ export class ArchiViewer {
     this.roofGroup = null;
     this.labelsGroup = null;
     this.glowGroup = null;
+    this.referenceGroup = null;
+    this.referenceInfo = null;
+    this.componentGroup = null;
     this.contextGroup = null;
     this.siteGroup = null;
     this.tree = { id: 'root', label: '场景', type: 'group', children: [] };
@@ -1647,6 +1753,8 @@ export class ArchiViewer {
     this.changeListeners.clear();
     this.disposeConnectivity();
     this.observer?.disconnect();
+    disposeComponentGroup(this.componentGroup);
+    this.componentGroup = null;
     this.disposeBuilding();
     this.controls.dispose();
     this.envRT?.dispose();

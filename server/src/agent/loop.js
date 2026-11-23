@@ -9,6 +9,7 @@ import { logger } from '../logger.js';
 import { chat, probeModel, supportsVision } from './llm.js';
 import { buildSystemPrompt } from './prompt.js';
 import { createSession, digest, runTool, tools } from './tools.js';
+import { normalizeReferenceScene, referenceSceneIntent } from '../design/referenceScene.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -301,6 +302,9 @@ async function runLocalTurn(session, message, emit, forceNew = false) {
 
 function parseLocalArgs(message, session) {
   const parsed = parseBrief(message);
+  const referenceScene = referenceSceneIntent(message)
+    ? normalizeReferenceScene(null, { brief: message, style: parsed.style })
+    : null;
   return {
     programme: parsed.programme || session?.spec?.meta?.programme || 'library',
     floors: parsed.floors,
@@ -309,8 +313,10 @@ function parseLocalArgs(message, session) {
     area: parsed.area,
     style: parsed.style,
     roof: parsed.roof,
+    pitch: parsed.pitch,
     stepped: parsed.stepped,
     climate: parsed.climate,
+    reference_scene: referenceScene,
   };
 }
 

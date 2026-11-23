@@ -33,8 +33,54 @@ export const tools = [
           area: { type: 'number', description: '目标总建筑面积(㎡)，可选' },
           style: { type: 'string', enum: STYLE_KEYS, description: '立面风格，覆盖中国、日式、北欧、地中海、伊斯兰、热带、拉美、非洲、草原学派、装饰艺术、阿尔卑斯等全球风格' },
           roof: { type: 'string', enum: ['flat', 'gable', 'shed', 'hip'] },
+          pitch: { type: 'number', description: '屋面坡度(°)' },
           stepped: { type: 'boolean', description: '顶层是否退台' },
           climate: { type: 'string', enum: ['severe-cold', 'hot-humid', 'temperate'] },
+          reference_scene: {
+            type: 'object',
+            description: '参考图重建层：高脚平台、甲板、水面、混元组件。出现水岸/高脚/栈桥/小船/木瓦时传入。',
+            properties: {
+              enabled: { type: 'boolean' },
+              platform: {
+                type: 'object',
+                properties: {
+                  elevation: { type: 'number', description: '架空高度(m)' },
+                  postSpacing: { type: 'number' },
+                  postSize: { type: 'number' },
+                  railing: { type: 'boolean' },
+                  deck: {
+                    type: 'object',
+                    properties: { south: { type: 'number' }, north: { type: 'number' }, east: { type: 'number' }, west: { type: 'number' } },
+                  },
+                },
+              },
+              water: {
+                type: 'object',
+                properties: { level: { type: 'number' }, color: { type: 'string' } },
+              },
+              props: {
+                type: 'object',
+                properties: {
+                  boat: {
+                    type: 'object',
+                    properties: {
+                      enabled: { type: 'boolean' },
+                      side: { type: 'string', enum: SIDES },
+                      offset: { type: 'number' },
+                      asset: { type: 'boolean', description: '是否使用本地混元 GLB' },
+                    },
+                  },
+                  barrels: { type: 'boolean' },
+                  lantern: { type: 'boolean' },
+                  window: { type: 'boolean' },
+                },
+              },
+              facade: {
+                type: 'object',
+                properties: { shutters: { type: 'boolean' }, exposedBeams: { type: 'boolean' }, stonePlinth: { type: 'boolean' } },
+              },
+            },
+          },
         },
         required: ['programme', 'floors'],
       },
@@ -251,8 +297,10 @@ export async function runTool(session, name, args = {}) {
         area: args.area,
         style: args.style,
         roof: args.roof,
+        pitch: args.pitch,
         stepped: args.stepped,
         climate: args.climate,
+        reference_scene: args.reference_scene || null,
         plate: null,
       };
       session.spec = regenerate({ ...spec, roomOverrides: {} }, patch);

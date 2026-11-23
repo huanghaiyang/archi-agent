@@ -8,6 +8,7 @@
 //      against (the model proposes, the engine disposes).
 
 import { ROOM_TYPES } from './palette.js';
+import { normalizeReferenceScene } from './referenceScene.js';
 import { clamp, floorGlassArea, sidesTouchingEnvelope, round1 } from '../../../shared/facade.js';
 
 const CN_NUM = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
@@ -234,6 +235,8 @@ export function parseBrief(text = '') {
   else if (/(四坡|庑殿|歇山)/.test(src)) out.roof = 'hip';
   else if (/(坡屋顶|双坡|坡屋)/.test(src)) out.roof = 'gable';
   else if (/平屋顶/.test(src)) out.roof = 'flat';
+  const deg = src.match(/(\d+)\s*[°度]/);
+  if (deg) out.pitch = clamp(Number(deg[1]), 0, 60);
 
   if (/(北欧|斯堪的纳维亚|scandi|nordic)/i.test(src)) out.style = 'scandi';
   else if (/(日式|和风|japanese|zen)/i.test(src)) out.style = 'japanese';
@@ -349,8 +352,9 @@ export function generateDesign(briefText, options = {}) {
   const p = { ...parseBrief(briefText), ...options };
   const programmeKey = p.programme || 'library';
   const programme = PROGRAMMES[programmeKey] || PROGRAMMES.library;
-  const styleKey = p.style && STYLES[p.style] ? p.style : 'concrete';
-  const style = STYLES[styleKey];
+  const referenceScene = normalizeReferenceScene(p.reference_scene || p.referenceScene, { brief: briefText, style: p.style });
+  const styleKey = p.style && STYLES[p.style] ? p.style : (referenceScene ? (referenceScene.style || 'timber') : 'concrete');
+  const style = STYLES[styleKey] || STYLES.concrete;
 
   const siteW = clamp(p.site?.width || 44, 20, 120);
   const siteD = clamp(p.site?.depth || 34, 18, 120);
@@ -397,7 +401,7 @@ export function generateDesign(briefText, options = {}) {
   const fpZ = setback.front + Math.max(0, availD - fpD) * 0.55;
 
   const floors = [];
-  let elevation = 0;
+  let elevation = referenceScene?.platform?.elevation || 0;
   for (let level = 1; level <= floorsCount; level += 1) {
     const isTop = level === floorsCount;
     const step = p.stepped && isTop && floorsCount >= 3 ? 2.4 : 0;
@@ -489,7 +493,7 @@ export function generateDesign(briefText, options = {}) {
     materials: { ...style.facade.materials },
   };
 
-  const roofType = p.roof || (p.stepped ? 'flat' : (style.roof || 'flat'));
+  const roofType = p.roof || (p.stepped ? 'flat' : (referenceScene ? 'gable' : (style.roof || 'flat')));
   const spec = {
     version: '1.0',
     meta: {
@@ -516,15 +520,16 @@ export function generateDesign(briefText, options = {}) {
     massing: {
       roof: {
         type: roofType,
-        pitch: 26,
-        overhang: 0.6,
+        pitch: p.pitch || (referenceScene ? 40 : 26),
+        overhang: referenceScene ? 0.8 : 0.6,
         parapet: 1.1,
-        material: style.facade.materials.roof,
+        material: referenceScene ? 'charred-timber' : style.facade.materials.roof,
       },
       floors: builtFloors.map((f) => ({ level: f.level, elevation: f.elevation, height: f.height, footprint: f.footprint })),
     },
     floors: builtFloors,
     facade,
+    ...(referenceScene ? { referenceScene } : {}),
     metrics: {},
     checks: [],
     notes: [],
@@ -578,5 +583,6 @@ function buildNotes(spec, p) {
     p.climate === 'severe-cold'
       ? '严寒地区：加大南向开窗、北侧减少窗洞，入口设门斗，屋面做保温构造。'
       : '湿热地区：设置水平遮阳与深挑檐，立面增加可开启扇促进穿堂风。',
+    ...(spec.referenceScene ? ['参考图重建：已生成高脚平台、木桩基础、甲板栏杆、水面与混元组件；立面采用外露木梁和木百叶。'] : []),
   ];
 }

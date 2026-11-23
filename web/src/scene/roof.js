@@ -69,7 +69,7 @@ export function buildRoof({ batch, spec, wx, wz }) {
   const cx = (x0 + x1) / 2;
 
   if (type === 'gable') {
-    const rise = Math.tan((roof.angle || 26) * Math.PI / 180) * (fp.d / 2);
+    const rise = Math.tan(((roof.pitch ?? roof.angle ?? 26)) * Math.PI / 180) * (fp.d / 2);
     const zr = fp.z + fp.d / 2;
     const yr = yTop + rise;
     const ey = yTop - 0.06;
@@ -89,7 +89,7 @@ export function buildRoof({ batch, spec, wx, wz }) {
       batch.box('frame', fp.w + o * 2, 0.13, 0.15, wx(cx), ey - 0.32, wz(z));
     }
   } else if (type === 'shed') {
-    const rise = Math.tan((roof.angle || 15) * Math.PI / 180) * fp.d;
+    const rise = Math.tan(((roof.pitch ?? roof.angle ?? 15)) * Math.PI / 180) * fp.d;
     const ey = yTop - 0.06;
     quad(batch, [wx(x0), ey, wz(z1)], [wx(x1), ey, wz(z1)], [wx(x1), yTop + rise, wz(z0)], [wx(x0), yTop + rise, wz(z0)]);
     batch.box('frame', fp.w + o * 2, 0.28, 0.1, wx(cx), ey - 0.12, wz(z1));
@@ -99,7 +99,7 @@ export function buildRoof({ batch, spec, wx, wz }) {
     const rx0 = fp.x + (fp.w - rl) / 2;
     const rx1 = rx0 + rl;
     const zr = fp.z + fp.d / 2;
-    const yr = yTop + Math.tan((roof.angle || 26) * Math.PI / 180) * (fp.d / 2);
+    const yr = yTop + Math.tan(((roof.pitch ?? roof.angle ?? 26)) * Math.PI / 180) * (fp.d / 2);
     const ey = yTop - 0.06;
     quad(batch, [wx(x0), ey, wz(z1)], [wx(x1), ey, wz(z1)], [wx(rx1), yr, wz(zr)], [wx(rx0), yr, wz(zr)]);
     quad(batch, [wx(x1), ey, wz(z0)], [wx(x0), ey, wz(z0)], [wx(rx0), yr, wz(zr)], [wx(rx1), yr, wz(zr)]);
@@ -193,3 +193,4 @@ function buildTerraces({ batch, spec, wx, wz }) {
     }
   }
 }
+

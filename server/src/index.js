@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { config, publicSettings, saveSettings } from './config.js';
 import { probeModel, probeProvider } from './agent/llm.js';
 import { createSession, runAgent } from './agent/loop.js';
+import { listComponentLibrary, syncComponentLibrary, updateComponentLibraryItem } from './componentLibrary.js';
 import { digest } from './agent/tools.js';
 import { finalize } from './design/spec.js';
 import { analyzeReference, referenceBrief, adoptLocalAnalysis } from './design/reference.js';
@@ -34,6 +35,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../..');
 const DIST = path.join(ROOT, 'web', 'dist');
 const MODEL_DIR = path.join(config.dataDir, 'models');
+const COMPONENT_DIR = path.join(config.dataDir, 'components');
 
 const sessions = new Map();
 
@@ -129,6 +131,27 @@ function serveMedia(res, pathname) {
     return;
   }
   serveFile(res, file, 'public, max-age=86400');
+}
+
+/** /components/<name>.glb and /components/thumbs/<name>.png */
+function serveComponent(res, pathname) {
+  let rel;
+  try { rel = path.normalize(decodeURIComponent(pathname.replace('/components/', ''))); } catch { rel = ''; }
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    res.writeHead(404).end('not found');
+    return;
+  }
+  if (rel.startsWith(`thumbs${path.sep}`) ? !/^thumbs\/[A-Za-z0-9_.-]+\.png$/i.test(rel.replace(/\\/g, '/')) : !/^[A-Za-z0-9_.-]+\.glb$/i.test(rel)) {
+    res.writeHead(404).end('not found');
+    return;
+  }
+  const fileRel = rel.replace(/\\/g, '/').startsWith('thumbs/') ? rel : path.join('glb', rel);
+  const file = path.join(COMPONENT_DIR, fileRel);
+  if (!file.startsWith(COMPONENT_DIR) || !fs.existsSync(file)) {
+    res.writeHead(404).end('not found');
+    return;
+  }
+  serveFile(res, file, 'public, max-age=604800');
 }
 
 /** /models/<repo>/<file> -> server/data/models/<repo>/<file> with Range support. */
@@ -329,9 +352,36 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('X-Request-Id', rid);
 
   try {
+    if (method === 'GET' && p.startsWith('/components/')) return serveComponent(res, p);
     if (method === 'GET' && p.startsWith('/models/')) return serveModel(req, res, p);
 
     // ---------------------------------------------------------------- system
+    if (p === '/api/components' && method === 'GET') {
+      try {
+        const manifest = JSON.parse(fs.readFileSync(path.join(COMPONENT_DIR, 'manifest.json'), 'utf8'));
+        return json(res, 200, manifest);
+      } catch (err) {
+        return json(res, 200, { version: 1, components: {}, error: 'component manifest unavailable' });
+      }
+    }
+    if (p === '/api/component-library' && method === 'GET') {
+      return json(res, 200, listComponentLibrary({
+        kind: url.searchParams.get('kind') || 'all',
+        q: url.searchParams.get('q') || '',
+        sort: url.searchParams.get('sort') || 'default',
+      }));
+    }
+    if (p === '/api/component-library/sync' && method === 'POST') {
+      syncComponentLibrary({ force: true });
+      return json(res, 200, { ok: true, library: listComponentLibrary({ sort: 'default' }) });
+    }
+    const componentItemMatch = p.match(/^\/api\/component-library\/([^/]+)$/);
+    if (componentItemMatch && method === 'PATCH') {
+      const body = await readBody(req);
+      const item = updateComponentLibraryItem(decodeURIComponent(componentItemMatch[1]), body);
+      if (!item) return json(res, 404, { error: '组件不存在' });
+      return json(res, 200, { ok: true, item, library: listComponentLibrary({ sort: 'default' }) });
+    }
     if (p === '/api/logs' && method === 'GET') {
       return json(res, 200, readLogTail({
         limit: url.searchParams.get('limit') || 200,

@@ -22,6 +22,8 @@ export function newDraft(brief, options = {}) {
     roof: options.roof || parsed.roof,
     stepped: options.stepped || parsed.stepped,
     climate: options.climate || parsed.climate,
+    pitch: options.pitch || parsed.pitch,
+    reference_scene: options.reference_scene || parsed.reference_scene,
   };
   return finalize(generateDesign(brief, buildOptions), buildOptions);
 }

@@ -54,6 +54,23 @@ export const getSpec = async () => {
 
 export const getSession = () => req(`/api/history?sid=${SID}`);
 
+// ------------------------------------------------------------ component library
+export const getComponentLibrary = (params = {}) => {
+  const q = new URLSearchParams();
+  if (params.kind) q.set('kind', params.kind);
+  if (params.q) q.set('q', params.q);
+  if (params.sort) q.set('sort', params.sort);
+  const suffix = q.toString() ? `?${q}` : '';
+  return req(`/api/component-library${suffix}`);
+};
+
+export const syncComponentLibrary = () => req('/api/component-library/sync', { method: 'POST' });
+
+export const updateComponentLibraryItem = (id, patch) => req(`/api/component-library/${encodeURIComponent(id)}`, {
+  method: 'PATCH',
+  body: JSON.stringify(patch),
+});
+
 export const clearHistory = () => req(`/api/history?sid=${SID}`, { method: 'DELETE' });
 
 export const resetSession = () => req('/api/reset', {

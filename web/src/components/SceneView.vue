@@ -48,7 +48,8 @@
             <button class="toggle" :class="{ on: opts.roof }" @click="toggle('roof')">屋顶</button>
             <button class="toggle" :class="{ on: opts.labels }" @click="toggle('labels')">房间名</button>
             <button class="toggle" :class="{ on: opts.explode }" @click="toggle('explode')" title="错层展示：逐层水平与竖向错开">错层</button>
-            <button class="toggle" :class="{ on: opts.context }" @click="toggle('context')">周边</button>
+            <button v-if="!spec.referenceScene" class="toggle" :class="{ on: opts.context }" @click="toggle('context')">周边</button>
+            <button v-if="spec.referenceScene" class="toggle" :class="{ on: opts.reference }" @click="toggle('reference')">水岸</button>
             <button class="toggle wire" :class="{ on: opts.wireframe }" @click="toggle('wireframe')">线框</button>
             <button class="toggle" :class="{ on: opts.section }" @click="toggleSection">剖切</button>
             <button class="toggle" :class="{ on: opts.peel }" @click="toggle('peel')">剥离</button>
@@ -86,7 +87,7 @@ const emit = defineEmits(['viewer', 'pick']);
 
 const canvas = ref(null);
 const view = ref('iso');
-const opts = reactive({ roof: true, labels: false, explode: false, context: true, time: 'day', isolate: 0, wireframe: false, section: false, peel: false });
+const opts = reactive({ roof: true, labels: false, explode: false, context: true, reference: true, time: 'day', isolate: 0, wireframe: false, section: false, peel: false });
 let viewer = null;
 
 onMounted(() => {
@@ -107,6 +108,7 @@ onMounted(() => {
   viewer.setOption('roof', opts.roof);
   viewer.setOption('labels', opts.labels);
   viewer.setOption('context', opts.context);
+  viewer.setOption('reference', opts.reference);
   viewer.setOption('time', opts.time);
   viewer.setOption('wireframe', opts.wireframe);
 });
@@ -124,6 +126,7 @@ function applySpec(spec) {
   viewer.setOption('roof', opts.roof);
   viewer.setOption('labels', opts.labels);
   viewer.setOption('context', opts.context);
+  viewer.setOption('reference', opts.reference);
   viewer.setOption('time', opts.time);
   viewer.setOption('isolate', opts.isolate);
   viewer.setOption('explode', opts.explode);

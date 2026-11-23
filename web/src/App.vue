@@ -31,14 +31,18 @@
           <button :class="{ on: tab === 'library' }" @click="tab = 'library'">
             成品库<em v-if="libraryCount">{{ libraryCount }}</em>
           </button>
+          <button :class="{ on: tab === 'components' }" @click="tab = 'components'">
+            组件库
+          </button>
           <button :class="{ on: tab === 'trash' }" @click="tab = 'trash'">
             回收站<em v-if="trashCount">{{ trashCount }}</em>
           </button>
         </div>
 
         <ChatPanel v-show="tab === 'chat'" ref="chat" :mode="mode" @update:mode="mode = $event" @spec="onSpec" />
+        <ComponentLibrary v-if="tab === 'components'" :viewer="viewer" :spec="spec" />
         <LibraryPanel
-          v-if="tab !== 'chat'"
+          v-else-if="tab !== 'chat'"
           :spec="spec"
           :mode="tab === 'trash' ? 'trash' : 'library'"
           @open="onOpenLibrary"
@@ -61,6 +65,7 @@ import ChatPanel from './components/ChatPanel.vue';
 import SceneView from './components/SceneView.vue';
 import MetricsPanel from './components/MetricsPanel.vue';
 import LibraryPanel from './components/LibraryPanel.vue';
+import ComponentLibrary from './components/ComponentLibrary.vue';
 import SettingsDialog from './components/SettingsDialog.vue';
 import { adoptSpec, getHealth, getSpec, getSession, listLibrary, resetSession } from './api.js';
 
