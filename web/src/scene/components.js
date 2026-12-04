@@ -27,8 +27,8 @@ function materialFor(def) {
   });
 }
 
-async function loadOne(name, def) {
-  const url = `/components/${def.file}?v=${def.faces || 0}`;
+async function loadOne(name, def, file = def.file, faces = def.faces) {
+  const url = `/components/${file}?v=${faces || 0}`;
   if (gltfCache.has(url)) return gltfCache.get(url);
   const promise = new GLTFLoader().loadAsync(url).then((gltf) => {
     const scene = gltf.scene;
@@ -72,6 +72,10 @@ function cloneAsset(src) {
  * Mount real Hunyuan components into the reference layer.
  * Returns a group plus whether the procedural boat should stay visible.
  */
+export async function cloneComponentFor(key, def, lod = null) {
+  const src = await loadOne(key, def, lod?.file || def.file, lod?.faces || def.faces);
+  return src ? cloneAsset(src) : null;
+}
 export async function mountHunyuanComponents({ spec, referenceInfo, wx, wz }) {
   const manifest = await getComponentManifest();
   const components = manifest?.components || {};
@@ -146,6 +150,13 @@ export async function mountHunyuanComponents({ spec, referenceInfo, wx, wz }) {
   }
 
   if (!mounted) return null;
+  group.children.forEach((child) => {
+    const def = defs[child.userData.componentKey];
+    if (!def) return;
+    child.userData.lodFaces = Number(def.faces) || 0;
+    child.userData.lodLevel = '原始';
+    child.userData.lodFile = def.file || null;
+  });
   return group;
 }
 

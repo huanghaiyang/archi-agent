@@ -13,7 +13,21 @@
     <div class="engine" v-if="library.engine">
       <i></i>
       <span>{{ library.engine.model }} · {{ library.engine.variant }}</span>
-      <em>{{ library.total }} 件 / {{ totalFaces }}</em>
+      <em>{{ library.total }} 件</em>
+    </div>
+
+    <div class="budget-bar">
+      <div class="budget-title">
+        <span>组件总面数</span>
+        <b>{{ currentFacesText }}</b>
+        <i>预算上限</i>
+      </div>
+      <select v-model.number="budget" :disabled="applyingBudget" @change="applyBudget">
+        <option :value="0">不限（{{ fullFacesText }}）</option>
+        <option :value="600000">≤ 60 万面</option>
+        <option :value="300000">≤ 30 万面</option>
+        <option :value="150000">≤ 15 万面</option>
+      </select>
     </div>
 
     <div class="search">
@@ -53,8 +67,20 @@
             <button class="star" :class="{ on: it.pinned }" title="置顶" @click="pin(it)">★</button>
           </div>
           <p class="meta">
-            {{ sizeText(it) }} · {{ facesText(it.faces) }}
+            {{ sizeText(it) }} · {{ facesText(itemFaces(it)) }}
           </p>
+          <div class="lod-row">
+            <span>面数</span>
+            <select
+              :value="selectedLod[it.id] ?? 0"
+              :disabled="applyingBudget"
+              @change="setLod(it, Number($event.target.value))"
+            >
+              <option v-for="(lod, i) in it.lods || []" :key="lod.url" :value="i">
+                {{ lod.level }} · {{ facesText(lod.faces) }}
+              </option>
+            </select>
+          </div>
           <div class="tags">
             <span v-for="t in it.tags" :key="t">{{ t }}</span>
           </div>
@@ -64,7 +90,7 @@
               {{ isVisible(it) ? '显示中' : '已隐藏' }}
             </button>
           </div>
-          <p class="source">{{ it.engine.label }} · {{ it.file }}</p>
+          <p class="source">{{ it.engine.label }} · {{ itemFile(it) }}</p>
         </div>
       </article>
 
@@ -93,14 +119,31 @@ const kind = ref('all');
 const sort = ref('default');
 const hint = ref('');
 const visibility = reactive({});
+const selectedLod = reactive({});
+const budget = ref(0);
+const applyingBudget = ref(false);
 
-const totalFaces = computed(() => {
-  const n = library.items.reduce((s, it) => s + (it.faces || 0), 0);
-  return n >= 10000 ? `${(n / 10000).toFixed(1)} 万面` : `${n} 面`;
+const fullFaces = computed(() => library.items.reduce((s, it) => s + (it.lods?.[0]?.faces ?? it.faces ?? 0), 0));
+const currentFaces = computed(() => library.items.reduce((s, it) => s + itemFaces(it), 0));
+const fullFacesText = computed(() => facesText(fullFaces.value));
+const currentFacesText = computed(() => {
+  const all = facesText(currentFaces.value);
+  return budget.value ? `${all} / ${facesText(budget.value)}` : all;
 });
 
 function facesText(n) {
-  return `${(Number(n || 0) / 10000).toFixed(1)} 万面`;
+  const v = Number(n || 0);
+  return v >= 10000 ? `${(v / 10000).toFixed(1)} 万面` : `${v} 面`;
+}
+
+function itemFaces(it) {
+  const i = selectedLod[it.id] ?? 0;
+  return it.lods?.[i]?.faces ?? it.faces ?? 0;
+}
+
+function itemFile(it) {
+  const i = selectedLod[it.id] ?? 0;
+  return it.lods?.[i]?.file || it.file;
 }
 
 function sizeText(it) {
@@ -113,6 +156,11 @@ function apply(json) {
   library.items = json.items || [];
   library.kinds = json.kinds || [];
   library.engine = json.engine;
+  for (const it of library.items) {
+    if (selectedLod[it.id] == null) selectedLod[it.id] = 0;
+    const max = Math.max(0, (it.lods?.length || 1) - 1);
+    if (selectedLod[it.id] > max) selectedLod[it.id] = max;
+  }
 }
 
 async function load() {
@@ -160,6 +208,50 @@ async function pin(it) {
     apply(json.library);
   } catch (err) {
     hint.value = `置顶失败：${err.message}`;
+  }
+}
+
+async function setLod(it, index) {
+  const lod = it.lods?.[index];
+  if (!lod) return;
+  const ok = await props.viewer?.setComponentLod?.(it.key, lod, it);
+  if (!ok) {
+    hint.value = '场景里还没有这个组件，先生成水岸方案。';
+    return;
+  }
+  selectedLod[it.id] = index;
+  hint.value = `${it.name} 已切换为 ${lod.level}（${facesText(lod.faces)}）`;
+}
+
+async function applyBudget() {
+  applyingBudget.value = true;
+  hint.value = '';
+  try {
+    let rank = 0;
+    if (budget.value) {
+      const levels = Math.max(...library.items.map((it) => (it.lods?.length || 1) - 1));
+      rank = levels;
+      for (let i = 0; i <= levels; i += 1) {
+        const sum = library.items.reduce((s, it) => s + (it.lods?.[i]?.faces ?? it.faces ?? 0), 0);
+        if (sum <= budget.value) { rank = i; break; }
+      }
+    }
+    let changed = 0;
+    for (const it of library.items) {
+      if ((selectedLod[it.id] ?? 0) === rank) continue;
+      const lod = it.lods?.[rank];
+      if (!lod) continue;
+      const ok = await props.viewer?.setComponentLod?.(it.key, lod, it);
+      if (ok) {
+        selectedLod[it.id] = rank;
+        changed += 1;
+      }
+    }
+    if (!props.viewer) hint.value = '场景未就绪，已只更新预算数值。';
+    else if (changed) hint.value = `总面数已压到 ${facesText(currentFaces.value)}`;
+    else hint.value = `当前已满足 ${facesText(budget.value)} 预算`;
+  } finally {
+    applyingBudget.value = false;
   }
 }
 
@@ -222,6 +314,20 @@ onMounted(load);
 .engine span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .engine em { margin-left: auto; font-style: normal; color: #d5a35c; white-space: nowrap; }
 
+.budget-bar {
+  display: flex; align-items: center; gap: 8px; margin: 0 14px 10px; padding: 7px 9px;
+  border: 1px solid rgba(213,163,92,.2); border-radius: 7px; background: rgba(213,163,92,.05);
+}
+.budget-title { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.budget-title span { font-size: 10px; color: #8f9dab; }
+.budget-title b { font-size: 11px; color: #e8d2ac; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.budget-title i { display: none; }
+.budget-bar select {
+  margin-left: auto; width: 118px; background: #111821; border: 1px solid #344354;
+  color: #d7c3a0; border-radius: 5px; font-size: 10.5px; padding: 4px 4px;
+}
+.budget-bar select:disabled { opacity: .5; }
+
 .search { display: flex; gap: 6px; padding: 0 14px 8px; }
 .search input {
   flex: 1; min-width: 0; background: #0f151d; border: 1px solid #26313e; border-radius: 6px;
@@ -262,6 +368,13 @@ onMounted(load);
 .star { margin-left: auto; color: #536171; font-size: 12px; padding: 0 2px; }
 .star.on { color: var(--accent); }
 .meta { margin: 0; font-size: 10px; color: #7f8f9f; font-variant-numeric: tabular-nums; }
+.lod-row { display: flex; align-items: center; gap: 6px; }
+.lod-row > span { font-size: 9.5px; color: #718191; }
+.lod-row select {
+  flex: 1; min-width: 0; background: #0f151d; border: 1px solid #2b394a; border-radius: 4px;
+  color: #b9c7d5; font-size: 9.5px; padding: 2px 3px;
+}
+.lod-row select:disabled { opacity: .55; }
 .tags { display: flex; flex-wrap: wrap; gap: 4px; }
 .tags span { font-size: 9.5px; padding: 1px 5px; border-radius: 4px; color: #99aabb; background: #1e2a36; }
 .actions { display: flex; gap: 5px; margin-top: 2px; }

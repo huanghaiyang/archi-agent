@@ -16,7 +16,7 @@ import { buildInterior } from './interior.js';
 import { buildRoof } from './roof.js';
 import { buildSite } from './site.js';
 import { buildReferenceScene } from './reference.js';
-import { disposeComponentGroup, mountHunyuanComponents } from './components.js';
+import { cloneComponentFor, disposeComponentGroup, mountHunyuanComponents } from './components.js';
 
 // Material bucket → node label, so the tree reads like a construction model
 const MAT_LABEL = {
@@ -1411,7 +1411,52 @@ export class ArchiViewer {
       key: c.userData.componentKey || null,
       name: c.name,
       visible: c.visible,
+      faces: Number(c.userData.lodFaces) || 0,
+      level: c.userData.lodLevel || null,
     }));
+  }
+
+  /** Swap one component to a pre-built LOD without rebuilding the scene. */
+  async setComponentLod(key, lod, def) {
+    const old = this.componentGroup?.children.find((c) => c.userData.componentKey === key);
+    if (!old || !lod) return false;
+    if (Number(old.userData.lodFaces) === Number(lod.faces)) return true;
+    const fresh = await cloneComponentFor(key, def, lod);
+    if (!fresh || old.parent !== this.componentGroup) return false;
+
+    fresh.name = old.name;
+    fresh.position.copy(old.position);
+    fresh.quaternion.copy(old.quaternion);
+    fresh.scale.copy(old.scale);
+    fresh.visible = old.visible;
+    fresh.userData = {
+      ...old.userData,
+      componentKey: key,
+      lodFaces: Number(lod.faces) || 0,
+      lodLevel: lod.level || null,
+      lodFile: lod.file || null,
+    };
+    for (const child of old.children.slice()) {
+      if (child.isLight) fresh.add(child);
+    }
+    this.componentGroup.remove(old);
+    this.componentGroup.add(fresh);
+    old.traverse((o) => {
+      if (!o.isMesh) return;
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      mats.forEach((m) => m?.dispose?.());
+    });
+    for (const entry of this.nodeMap.values()) {
+      if (entry.object === old) entry.object = fresh;
+    }
+    this.options.reference = true;
+    this.componentGroup.visible = true;
+    this.notify();
+    return true;
+  }
+
+  componentTotalFaces() {
+    return (this.componentGroup?.children || []).reduce((s, c) => s + (Number(c.userData.lodFaces) || 0), 0);
   }
 
   getNode(id) {

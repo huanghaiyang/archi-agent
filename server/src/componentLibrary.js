@@ -47,6 +47,15 @@ function thumbFor(key, faces) {
 
 function fromManifest(key, def, engine) {
   const faces = Number(def.faces) || 0;
+  const lods = (Array.isArray(def.lods) && def.lods.length ? def.lods : [{ level: '原始', ratio: 1, faces, file: def.file }])
+    .filter((lod) => lod?.file)
+    .map((lod) => ({
+      level: lod.level || '—',
+      ratio: Number(lod.ratio) || 1,
+      faces: Number(lod.faces) || 0,
+      file: lod.file,
+      url: `/components/${lod.file}?v=${lod.faces || 0}`,
+    }));
   return {
     id: key,
     key,
@@ -61,6 +70,7 @@ function fromManifest(key, def, engine) {
     size: def.size || null,
     bbox: def.bbox || null,
     faces,
+    lods,
     material: def.material || null,
     generatedBy: 'hunyuan3d-local',
     engine: {
