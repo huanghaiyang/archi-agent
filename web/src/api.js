@@ -265,3 +265,39 @@ export function readFileAsDataUrl(file, maxWidth = 1280) {
     reader.readAsDataURL(file);
   });
 }
+
+// ------------------------------------------------------------ 小镇建造模式
+export const getTown = async () => req(`/api/town?sid=${encodeURIComponent(SID)}`);
+
+export const generateTown = async (brief, options = {}) =>
+  req('/api/town', {
+    method: 'POST',
+    body: JSON.stringify({ sid: SID, brief, ...options }),
+  });
+
+export const regenerateTownPlot = async (plotId) =>
+  req('/api/town/plot', {
+    method: 'POST',
+    body: JSON.stringify({ sid: SID, plotId }),
+  });
+
+// 地块编辑：op = floors | kind | ridge | remove
+export const editTownPlot = async (plotId, patch) =>
+  req('/api/town/plot', {
+    method: 'POST',
+    body: JSON.stringify({ sid: SID, plotId, ...patch }),
+  });
+
+// 批量地块编辑：同一 patch 作用到多块地
+export const editTownPlots = async (ids, patch) =>
+  req('/api/town/plots', {
+    method: 'POST',
+    body: JSON.stringify({ sid: SID, ids, ...patch }),
+  });
+
+// 街道小品：op = add | remove | clear
+export const editTownProps = async (patch) =>
+  req('/api/town/prop', {
+    method: 'POST',
+    body: JSON.stringify({ sid: SID, ...patch }),
+  });

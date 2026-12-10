@@ -2,6 +2,10 @@ node_modules/
 web/node_modules/
 web/dist/
 
+# 本地临时产物（截图 / 测试脚本 / npm 缓存外置）
+.tmp/
+.npm-cache/
+
 # runtime state: library, trash, sessions, reference images, thumbnails
 server/data/*
 !server/data/.gitkeep

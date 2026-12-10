@@ -14,6 +14,10 @@
       </div>
 
       <div class="status">
+        <div class="mode-switch">
+          <button :class="{ on: sceneMode === 'building' }" @click="setSceneMode('building')">单栋</button>
+          <button :class="{ on: sceneMode === 'town' }" @click="setSceneMode('town')">小镇</button>
+        </div>
         <button class="chip" :class="health?.hy4?.reachable ? 'chip-live' : 'chip-local'" @click="settingsOpen = true">
           <i class="dot"></i>
           {{ health?.hy4?.reachable ? `${health.model}` : '本地设计引擎' }}
@@ -24,9 +28,26 @@
       </div>
     </header>
 
-    <main class="layout">
+    <main class="layout" :class="{ town: sceneMode === 'town' }">
       <section class="left">
-        <div class="left-tabs">
+        <template v-if="sceneMode === 'town'">
+          <TownPanel
+            :town="town"
+            :themes="townThemes"
+            :selected-id="selectedPlotId"
+            :selected-ids="selectedPlotIds"
+            :busy="townBusy"
+            :detail="townDetail"
+            @generate="onGenerateTown"
+            @select="onPanelSelect"
+            @regenerate="onRegeneratePlot"
+            @edit="onEditPlot"
+            @batch="onBatchEdit"
+            @update:detail="townDetail = $event"
+          />
+        </template>
+        <template v-else>
+          <div class="left-tabs">
           <button :class="{ on: tab === 'chat' }" @click="tab = 'chat'">对话</button>
           <button :class="{ on: tab === 'library' }" @click="tab = 'library'">
             成品库<em v-if="libraryCount">{{ libraryCount }}</em>
@@ -49,10 +70,27 @@
           @saved="libraryCount += 1"
           @counts="onCounts"
         />
+        </template>
       </section>
 
-      <SceneView :spec="spec" class="viewer" @viewer="onViewer" />
-      <MetricsPanel :spec="spec" :viewer="viewer" class="inspector-col" />
+      <TownView
+        v-if="sceneMode === 'town'"
+        :town="town"
+        :detail="townDetail"
+        :selected-id="selectedPlotId"
+        :selected-ids="selectedPlotIds"
+        :prop-catalog="townProps"
+        class="viewer"
+        @viewer="onTownViewer"
+        @select="onSelectPlot"
+        @regenerate="onRegeneratePlot"
+        @edit="onEditPlot"
+        @place="onPlaceProp"
+        @remove-prop="onRemoveProp"
+        @clear-props="onClearProps"
+      />
+      <SceneView v-else :spec="spec" class="viewer" @viewer="onViewer" />
+      <MetricsPanel v-if="sceneMode === 'building'" :spec="spec" :viewer="viewer" class="inspector-col" />
     </main>
 
     <SettingsDialog v-if="settingsOpen" @close="settingsOpen = false" @saved="onSettingsSaved" />
@@ -65,9 +103,11 @@ import ChatPanel from './components/ChatPanel.vue';
 import SceneView from './components/SceneView.vue';
 import MetricsPanel from './components/MetricsPanel.vue';
 import LibraryPanel from './components/LibraryPanel.vue';
+import TownPanel from './components/TownPanel.vue';
+import TownView from './components/TownView.vue';
 import ComponentLibrary from './components/ComponentLibrary.vue';
 import SettingsDialog from './components/SettingsDialog.vue';
-import { adoptSpec, getHealth, getSpec, getSession, listLibrary, resetSession } from './api.js';
+import { adoptSpec, editTownPlot, editTownPlots, editTownProps, generateTown, getHealth, getSpec, getSession, getTown, listLibrary, regenerateTownPlot, resetSession } from './api.js';
 
 const health = ref(null);
 const spec = ref(null);
@@ -78,6 +118,170 @@ const libraryCount = ref(0);
 const trashCount = ref(0);
 const chat = ref(null);
 const viewer = shallowRef(null);
+
+// 小镇模式
+const sceneMode = ref('building');
+const town = ref(null);
+const townThemes = ref([]);
+const townBusy = ref(false);
+const townDetail = ref('mid');
+const townProps = ref([]);
+const selectedPlotId = ref(null);
+const selectedPlotIds = ref([]);
+const townViewer = shallowRef(null);
+
+function onPanelSelect(id, opts = {}) {
+  // 多选时不推镜头，避免每加一块就飞一次相机
+  onSelectPlot(id, opts, { focus: !opts.additive });
+}
+
+function onSelectPlot(id, opts = {}, { focus = false } = {}) {
+  const additive = !!opts.additive;
+  if (additive && id) {
+    const set = new Set(selectedPlotIds.value);
+    if (set.has(id)) set.delete(id);
+    else set.add(id);
+    selectedPlotIds.value = [...set];
+    selectedPlotId.value = set.has(id) ? id : [...set].pop() || null;
+    return;
+  }
+  if (!id) {
+    selectedPlotIds.value = [];
+    selectedPlotId.value = null;
+    return;
+  }
+  selectedPlotIds.value = [id];
+  selectedPlotId.value = id;
+  if (focus) townViewer.value?.focusPlot(id);
+}
+
+function setSceneMode(next) {
+  sceneMode.value = next;
+  if (next === 'town' && !town.value && !townBusy.value) {
+    onGenerateTown({ brief: '江南水乡小镇，二十栋，临河吊脚楼、石板街与河埠头', size: 'medium', density: 'medium' });
+  }
+}
+
+async function onGenerateTown(payload) {
+  if (townBusy.value) return;
+  townBusy.value = true;
+  selectedPlotId.value = null;
+  try {
+    const data = await generateTown(payload.brief || '', {
+      theme: payload.theme,
+      size: payload.size,
+      density: payload.density,
+      count: payload.count,
+    });
+    town.value = data.town;
+    if (Array.isArray(data.themes)) townThemes.value = data.themes;
+    if (Array.isArray(data.props)) townProps.value = data.props;
+  } catch (err) {
+    console.error('[town] 生成失败', err);
+  } finally {
+    townBusy.value = false;
+  }
+}
+
+async function onRegeneratePlot(plotId) {
+  if (townBusy.value || !plotId) return;
+  townBusy.value = true;
+  try {
+    const data = await regenerateTownPlot(plotId);
+    town.value = data.town;
+    townViewer.value?.syncDemands(data.town);
+  } catch (err) {
+    console.error('[town] 单栋重建失败', err);
+  } finally {
+    townBusy.value = false;
+  }
+}
+
+// 摆放街道小品：只把新道具塞进已有场景，不重建整镇
+async function onPlaceProp(payload) {
+  if (!town.value || !payload) return;
+  try {
+    const data = await editTownProps({ op: 'add', ...payload });
+    if (data?.prop) {
+      town.value.props = Array.isArray(town.value.props) ? town.value.props : [];
+      town.value.props.push(data.prop);
+      townViewer.value?.addProp(data.prop);
+    }
+  } catch (err) {
+    console.error('[town] 摆放小品失败', err);
+  }
+}
+
+async function onRemoveProp(id) {
+  if (!town.value || !id) return;
+  try {
+    await editTownProps({ op: 'remove', id });
+    town.value.props = (town.value.props || []).filter((p) => p.id !== id);
+  } catch (err) {
+    console.error('[town] 删除小品失败', err);
+  }
+}
+
+async function onClearProps() {
+  if (!town.value) return;
+  const ids = (town.value.props || []).filter((p) => p.custom).map((p) => p.id);
+  if (!ids.length) return;
+  try {
+    await editTownProps({ op: 'clear' });
+    ids.forEach((id) => townViewer.value?.removePropById(id));
+    town.value.props = (town.value.props || []).filter((p) => !p.custom);
+  } catch (err) {
+    console.error('[town] 清空小品失败', err);
+  }
+}
+
+// 地块编辑：层数增减、用途切换、屋顶换向、清空地块
+async function onEditPlot({ plotId, patch }) {
+  if (townBusy.value || !plotId || !patch) return;
+  townBusy.value = true;
+  try {
+    const data = await editTownPlot(plotId, patch);
+    town.value = data.town;
+    townViewer.value?.syncDemands(data.town);
+    if (data.removed || data.plot === null) {
+      selectedPlotId.value = null;
+      const next = town.value?.plots?.[0];
+      if (next) {
+        selectedPlotId.value = next.id;
+        townViewer.value?.setSelected(next.id);
+      }
+    } else {
+      townViewer.value?.setSelected(plotId);
+    }
+  } catch (err) {
+    console.error('[town] 地块编辑失败', err);
+  } finally {
+    townBusy.value = false;
+  }
+}
+
+// 批量改造：同一 patch 作用到多块地，改完重建一次场景
+async function onBatchEdit({ patch }) {
+  const ids = [...selectedPlotIds.value];
+  if (!ids.length || townBusy.value) return;
+  townBusy.value = true;
+  try {
+    const data = await editTownPlots(ids, patch);
+    town.value = data.town;
+    const alive = new Set((data.town.plots || []).map((p) => p.id));
+    selectedPlotIds.value = ids.filter((id) => alive.has(id));
+    selectedPlotId.value = selectedPlotIds.value[selectedPlotIds.value.length - 1] || null;
+    // 场景重建交给 TownView 的 town watcher，重建后会按选中集合补画高亮
+  } catch (err) {
+    console.error('[town] 批量改造失败', err);
+  } finally {
+    townBusy.value = false;
+  }
+}
+
+function onTownViewer(instance) {
+  townViewer.value = instance;
+}
 
 function onViewer(instance) {
   viewer.value = instance;
@@ -115,6 +319,14 @@ onMounted(async () => {
     trashCount.value = data.trashCount || 0;
   } catch {
     /* library empty */
+  }
+  try {
+    const data = await getTown();
+    if (Array.isArray(data.themes)) townThemes.value = data.themes;
+    if (Array.isArray(data.props)) townProps.value = data.props;
+    town.value = data.town || null;
+  } catch {
+    /* 还没有小镇方案 */
   }
 });
 
@@ -170,6 +382,14 @@ async function reset() {
 .titles p { margin: 2px 0 0; font-size: 11px; color: var(--muted); }
 
 .status { display: flex; align-items: center; gap: 8px; }
+.mode-switch {
+  display: flex; padding: 2px; gap: 2px; border-radius: 8px;
+  border: 1px solid var(--line); background: #0f151c;
+}
+.mode-switch button {
+  padding: 4px 12px; border-radius: 6px; font-size: 11.5px; color: #8b99a8;
+}
+.mode-switch button.on { background: rgba(213, 163, 92, 0.9); color: #1a1409; font-weight: 600; }
 .chip {
   display: inline-flex; align-items: center; gap: 6px;
   height: 26px; padding: 0 10px; border-radius: 999px;
@@ -192,6 +412,7 @@ async function reset() {
   gap: 1px;
   background: var(--line);
 }
+.layout.town { grid-template-columns: 400px minmax(420px, 1fr); }
 
 .left { display: flex; flex-direction: column; min-height: 0; background: var(--panel); }
 .left-tabs { display: flex; gap: 2px; padding: 8px 12px 0; border-bottom: 1px solid var(--line); background: var(--panel); }

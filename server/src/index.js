@@ -11,6 +11,7 @@ import { createSession, runAgent } from './agent/loop.js';
 import { listComponentLibrary, syncComponentLibrary, updateComponentLibraryItem } from './componentLibrary.js';
 import { digest } from './agent/tools.js';
 import { finalize } from './design/spec.js';
+import { generateTown, varyPlot, updatePlot, updatePlots, updateProps, townMetrics, TOWN_THEMES, TOWN_PROPS } from './design/town.js';
 import { analyzeReference, referenceBrief, adoptLocalAnalysis } from './design/reference.js';
 import { PROGRAMMES, STYLES } from './design/generator.js';
 import { PARAM_SCHEMA, composePrompt } from './design/promptParams.js';
@@ -62,6 +63,38 @@ const persist = (sid, session) => saveSessionState(sid, {
     ? { url: session.reference.url, analysis: session.reference.analysis, at: session.reference.at }
     : null,
 });
+
+// ------------------------------------------------------------------ 小镇模式
+// 每个浏览器会话保存一份当前小镇方案，切换模式/刷新后仍在。
+const TOWN_DIR = path.join(config.dataDir, 'towns');
+fs.mkdirSync(TOWN_DIR, { recursive: true });
+const townFile = (sid) => path.join(TOWN_DIR, `${String(sid || 'demo').replace(/[^a-zA-Z0-9_-]/g, '_')}.json`);
+
+function loadTown(sid) {
+  try {
+    const town = JSON.parse(fs.readFileSync(townFile(sid), 'utf8'));
+    // 指标随代码演进：读盘时按当前算法重算，避免旧方案显示过时的店铺/人口
+    if (town && Array.isArray(town.plots)) town.metrics = townMetrics(town);
+    return town;
+  } catch {
+    return null;
+  }
+}
+
+function saveTown(sid, town) {
+  try {
+    fs.writeFileSync(townFile(sid), JSON.stringify(town));
+  } catch {
+    /* 磁盘异常不应打断生成 */
+  }
+}
+
+const TOWN_THEME_LIST = Object.entries(TOWN_THEMES).map(([key, def]) => ({
+  key,
+  label: def.label,
+  desc: def.desc,
+  water: def.water,
+}));
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -382,6 +415,60 @@ const server = http.createServer(async (req, res) => {
       if (!item) return json(res, 404, { error: '组件不存在' });
       return json(res, 200, { ok: true, item, library: listComponentLibrary({ sort: 'default' }) });
     }
+    if (p === '/api/town' && method === 'GET') {
+      const sid = url.searchParams.get('sid') || 'demo';
+      return json(res, 200, { town: loadTown(sid), themes: TOWN_THEME_LIST, props: TOWN_PROPS });
+    }
+    if (p === '/api/town' && method === 'POST') {
+      const body = await readBody(req);
+      const sid = body.sid || 'demo';
+      const options = { ...(body.options || {}) };
+      for (const key of ['theme', 'size', 'density', 'count', 'seed', 'width', 'depth', 'water']) {
+        if (body[key] !== undefined) options[key] = body[key];
+      }
+      const town = generateTown(body.brief || '', options);
+      saveTown(sid, town);
+      return json(res, 200, { ok: true, town, themes: TOWN_THEME_LIST });
+    }
+    if (p === '/api/town/plots' && method === 'POST') {
+      const body = await readBody(req);
+      const sid = body.sid || 'demo';
+      const town = loadTown(sid);
+      if (!town) return json(res, 404, { error: '还没有小镇方案' });
+      const result = updatePlots(town, body.ids, body);
+      if (result.error) return json(res, 400, { error: result.error });
+      saveTown(sid, town);
+      return json(res, 200, { ok: true, town, results: result.results, count: result.count });
+    }
+
+    if (p === '/api/town/plot' && method === 'POST') {
+      const body = await readBody(req);
+      const sid = body.sid || 'demo';
+      const town = loadTown(sid);
+      if (!town) return json(res, 404, { error: '还没有小镇方案' });
+      if (body.op) {
+        const result = updatePlot(town, body.plotId, body);
+        if (result.error) return json(res, 400, { error: result.error });
+        saveTown(sid, town);
+        return json(res, 200, { ok: true, town, plot: result.plot || null, removed: !!result.removed });
+      }
+      const plot = varyPlot(town, body.plotId, body.seed ?? (Date.now() & 0xffffffff));
+      if (!plot) return json(res, 404, { error: '地块不存在' });
+      saveTown(sid, town);
+      return json(res, 200, { ok: true, town, plot });
+    }
+
+    if (p === '/api/town/prop' && method === 'POST') {
+      const body = await readBody(req);
+      const sid = body.sid || 'demo';
+      const town = loadTown(sid);
+      if (!town) return json(res, 404, { error: '还没有小镇方案' });
+      const result = updateProps(town, body);
+      if (result.error) return json(res, 400, { error: result.error });
+      saveTown(sid, town);
+      return json(res, 200, { ok: true, town, ...result, props: TOWN_PROPS });
+    }
+
     if (p === '/api/logs' && method === 'GET') {
       return json(res, 200, readLogTail({
         limit: url.searchParams.get('limit') || 200,
