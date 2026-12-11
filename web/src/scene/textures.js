@@ -179,6 +179,50 @@ export const asphaltTex = () => canvasTexture('asphalt', (ctx, s) => {
   noise(ctx, s, 1600, 0.12, '210,210,210');
 });
 
+// 远处农田：垄沟 + 土块，配合材质 color 做不同作物的色差
+export const fieldTex = () => canvasTexture('field', (ctx, s) => {
+  ctx.fillStyle = '#aab292';
+  ctx.fillRect(0, 0, s, s);
+  for (let y = 0; y < s; y += 10) {
+    ctx.fillStyle = 'rgba(48,54,38,0.26)';
+    ctx.fillRect(0, y, s, 4);
+    ctx.fillStyle = 'rgba(226,232,206,0.14)';
+    ctx.fillRect(0, y + 5, s, 2);
+  }
+  noise(ctx, s, 1400, 0.10, '52,58,40');
+  noise(ctx, s, 700, 0.07, '222,228,200');
+});
+
+// 大尺度草地色斑：压在远景地面上，打散一整片纯绿
+export const patchTexture = () => canvasTexture('patch', (ctx, s) => {
+  ctx.clearRect(0, 0, s, s);
+  for (let i = 0; i < 90; i += 1) {
+    const r = s * (0.03 + Math.random() * 0.14);
+    const x = Math.random() * s;
+    const y = Math.random() * s;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    const dark = Math.random() > 0.45;
+    g.addColorStop(0, dark ? 'rgba(46,62,36,0.5)' : 'rgba(146,162,110,0.34)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  for (let i = 0; i < 40; i += 1) {
+    const x = Math.random() * s;
+    const y = Math.random() * s;
+    const r = s * (0.02 + Math.random() * 0.05);
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, 'rgba(92,104,62,0.20)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+});
+
 /** Scale BoxGeometry UVs by its real size so textures keep a constant world tile. */
 export function scaleBoxUV(geom, w, h, d, tile = 2) {
   const uv = geom.attributes.uv;

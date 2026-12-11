@@ -8,14 +8,96 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { Batch } from './batch.js';
-import { plasterTex, woodTex, stoneTex, pavingTex, grassTex, asphaltTex } from './textures.js';
+import { plasterTex, woodTex, stoneTex, pavingTex, grassTex, asphaltTex, fieldTex, patchTexture } from './textures.js';
 import { getComponentManifest, cloneComponentFor } from './components.js';
+import { TownEnvironment } from './environment.js';
 
 const THEME_COLORS = {
   jiangnan: { wall: '#e8e2d4', roof: '#42474b', trim: '#4b3a2c', plinth: '#9b958a', paving: '#b9b3a6' },
   medieval: { wall: '#cdb995', roof: '#463a30', trim: '#3a2a1f', plinth: '#8d8577', paving: '#a49a89' },
   modern: { wall: '#dbd8d1', roof: '#69707a', trim: '#8a9099', plinth: '#b6b2a9', paving: '#c2bdb3' },
 };
+
+function puddleTexture() {
+  const s = 256;
+  const c = document.createElement('canvas');
+  c.width = s;
+  c.height = s;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, s, s);
+  // 中心稍深的积水 + 边缘一圈映天光的亮边，避免成为一块死板的灰饼
+  const g = ctx.createRadialGradient(s / 2, s / 2, s * 0.06, s / 2, s / 2, s * 0.5);
+  g.addColorStop(0, 'rgba(96,124,140,0.92)');
+  g.addColorStop(0.55, 'rgba(126,158,178,0.82)');
+  g.addColorStop(0.86, 'rgba(186,210,226,0.40)');
+  g.addColorStop(1, 'rgba(200,222,238,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.ellipse(s / 2, s / 2, s * 0.5, s * 0.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // 水面一点点高光斑，雨天看着才像有反光
+  for (let i = 0; i < 18; i += 1) {
+    const a = Math.random() * Math.PI * 2;
+    const r = Math.random() * s * 0.32;
+    const x = s / 2 + Math.cos(a) * r;
+    const y = s / 2 + Math.sin(a) * r * 0.9;
+    const rx = 4 + Math.random() * 12;
+    const ry = 2 + Math.random() * 4;
+    ctx.fillStyle = `rgba(236,247,255,${(0.05 + Math.random() * 0.12).toFixed(3)})`;
+    ctx.beginPath();
+    ctx.ellipse(x, y, rx, ry, Math.random() * 0.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function foamTexture() {
+  const w = 256;
+  const h = 64;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, w, h);
+  for (let i = 0; i < 220; i += 1) {
+    const x = Math.random() * w;
+    const y = h * (0.5 + (Math.random() - 0.5) * 0.9);
+    const rx = 3 + Math.random() * 14;
+    const ry = 1 + Math.random() * 3;
+    const edge = 1 - Math.abs(y / h - 0.5) * 2;
+    const a = 0.06 + Math.random() * 0.3 * edge;
+    ctx.fillStyle = `rgba(255,255,255,${a.toFixed(3)})`;
+    ctx.beginPath();
+    ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.repeat.set(3, 1);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function glowTexture() {
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  g.addColorStop(0, 'rgba(255,255,255,0.95)');
+  g.addColorStop(0.28, 'rgba(255,236,206,0.55)');
+  g.addColorStop(0.6, 'rgba(255,214,160,0.18)');
+  g.addColorStop(1, 'rgba(255,200,140,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
 
 function gableEnds(w, d, rise) {
   // 两片山墙三角面（前后各一），法线沿 ±x；材质用双面
@@ -78,11 +160,19 @@ export class TownViewer {
     this.fill = new THREE.DirectionalLight(0xc3d8ec, 0.3);
     this.scene.add(this.fill);
 
+    // 环境层：天空 / 云 / 水面 / 雨雪 / 积雪
+    this.env = new TownEnvironment(this.scene, this.renderer, {
+      sun: this.sun, hemi: this.hemi, fill: this.fill,
+    });
+
     this.root = new THREE.Group();
     this.root.name = '小镇';
     this.scene.add(this.root);
     this.townGroup = null;
     this.highlight = null;
+    this.hoverFrame = null;
+    this.hoverId = null;
+    this.selectedIds = new Set();
     this.mats = null;
     this.town = null;
     this.detail = 'mid';
@@ -199,11 +289,8 @@ export class TownViewer {
       door: std({ map: woodTex(), color: '#593f2b', roughness: 0.8 }),
       paving: std({ map: pavingTex(), color: new THREE.Color(c.paving), roughness: 0.95 }),
       road: std({ map: asphaltTex(), color: '#8b8880', roughness: 0.98 }),
-      grass: std({ map: grassTex(), color: new THREE.Color('#8ea175'), roughness: 1 }),
-      water: new THREE.MeshPhysicalMaterial({
-        color: '#3d5a55', roughness: 0.07, metalness: 0.22, transparent: true, opacity: 0.9,
-        envMapIntensity: 1.8, clearcoat: 1, clearcoatRoughness: 0.04,
-      }),
+      grass: std({ map: grassTex(), color: new THREE.Color('#79875f'), roughness: 1 }),
+      water: this.env.makeWaterMaterial(),
       crown: std({ color: '#5f7c4b', roughness: 1, flatShading: true }),
       trunk: std({ color: '#5b4634', roughness: 1 }),
       lamp: std({ color: '#f7e7c8', emissive: new THREE.Color('#ffbe7a'), emissiveIntensity: 0.7, roughness: 0.4 }),
@@ -211,6 +298,8 @@ export class TownViewer {
       fabric: std({ color: '#a9543c', roughness: 0.95, side: THREE.DoubleSide }),
       stone: std({ map: stoneTex(), color: '#a9a294', roughness: 0.9 }),
       wood: std({ map: woodTex(), color: '#8b6a4a', roughness: 0.85 }),
+      // 屋顶积雪层：与瓦面同形，随 snowCover 渐显
+      snowRoof: std({ color: '#f2f7fa', roughness: 0.92, transparent: true, opacity: 0 }),
     };
     return cache;
   }
@@ -221,6 +310,11 @@ export class TownViewer {
     if (detail) this.detail = detail;
     this.disposeTown();
     this.town = town;
+    this.env.waterMaterials.length = 0;
+    this.env.tintMats = [];
+    this.env.wetMats = [];
+    this.extraGroundMats = [];
+    this.foams = [];
     this.mats = this.makeMaterials(town.meta?.theme);
     this.glassMat = this.mats.glass;
     this.lampMat = this.mats.lamp;
@@ -248,6 +342,8 @@ export class TownViewer {
     this.buildTrees(town, group);
     this.buildLamps(town, group);
     this.buildDocks(town, group);
+    this.buildPuddles(town, group);
+    this.buildTracks(town, group);
 
     const all = [...(town.plots || []), town.landmark].filter(Boolean);
     this.plotNodes = [];
@@ -270,10 +366,16 @@ export class TownViewer {
 
     this.buildProps(town);
     this.buildVacants(town, group);
+    this.buildSurroundings(town);
     this.buildLife(town, group);
     this.buildWeather(group);
     this.buildNightLights(town, group);
     this.updateSun(town);
+    this.env.registerMaterials(this.mats);
+    // 树冠也蒙一层雪色，不然白镇里一片绿很出戏
+    if (this.mats.crown) this.env.addTint(this.mats.crown, '#aabbb2');
+    this.env.registerGroundMats(this.extraGroundMats);
+    this.env.snowGround = this.snowGround;
     this.applyTimeOfDay(this.timeOfDay);
     this.frame('iso');
     this.updateStats();
@@ -282,8 +384,301 @@ export class TownViewer {
     return { plots: all.length };
   }
 
-  updateSun(town) {
-    const span = Math.max(town.site.width, town.site.depth) * 0.85;
+  // 远景：田块 / 树带 / 丘陵。放在 scene 而不是 root，
+  // 这样导出 GLB 只带镇子本身，但轴测与漫游的背景不再是一块空草地。
+  buildSurroundings(town) {
+    this.disposeSurroundings();
+    const g = new THREE.Group();
+    g.name = '远景';
+    const { width, depth } = town.site;
+    const inner = Math.max(width, depth) / 2 + 18;
+    const rand = (a, b) => a + Math.random() * (b - a);
+
+    // 田块：按真实尺寸平铺垄沟，每块单独裁一块贴图，避免 44 块田长得一模一样
+    const fieldColors = ['#5f6f42', '#57683c', '#69784a', '#4e5f36', '#6f7c52', '#5a6b40', '#485830'];
+    const hedgeMat = new THREE.MeshStandardMaterial({ color: '#3f5236', roughness: 1 });
+    const hedgeCount = 150;
+    const hedges = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), hedgeMat, hedgeCount);
+    const hm = new THREE.Matrix4();
+    const hq = new THREE.Quaternion();
+    const hp = new THREE.Vector3();
+    const hs = new THREE.Vector3();
+    let hi = 0;
+    for (let i = 0; i < 44; i += 1) {
+      const a = rand(0, Math.PI * 2);
+      const r = rand(inner, inner + 140);
+      const x = Math.cos(a) * r;
+      const z = Math.sin(a) * r;
+      const w = rand(18, 40);
+      const d = rand(12, 28);
+      const tex = fieldTex();
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(Math.max(2, Math.round(w / 7)), Math.max(2, Math.round(d / 7)));
+      tex.offset.set(Math.random(), Math.random());
+      const mat = new THREE.MeshStandardMaterial({
+        map: tex, color: fieldColors[i % fieldColors.length], roughness: 1,
+      });
+      this.extraGroundMats.push({ mat, key: 'grass' });
+      const geo = new THREE.BoxGeometry(w, 0.12, d);
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, -0.5, z);
+      // 田块沿两个主方向排，才像耕地而不是补丁
+      m.rotation.y = i % 3 === 0 ? Math.PI / 2 : 0;
+      m.receiveShadow = true;
+      g.add(m);
+
+      // 田埂：沿田块两条长边压一道深绿矮篱，块与块之间才有分界
+      const alongX = m.rotation.y === 0;
+      for (let e = 0; e < 2 && hi < hedgeCount; e += 1) {
+        const side = e === 0 ? 1 : -1;
+        hq.identity();
+        if (alongX) {
+          hp.set(x, -0.4, z + side * (d / 2));
+          hs.set(w, 0.55, 0.5);
+        } else {
+          hp.set(x + side * (w / 2), -0.4, z);
+          hs.set(0.5, 0.55, d);
+        }
+        hm.compose(hp, hq, hs);
+        hedges.setMatrixAt(hi, hm);
+        hi += 1;
+      }
+    }
+    hedges.count = hi;
+    hedges.instanceMatrix.needsUpdate = true;
+    g.add(hedges);
+
+    // 树带：远景树用实例化 + 压暗的材质，避免和镇里的树抢眼
+    const crownMat = new THREE.MeshStandardMaterial({ color: '#556b4a', roughness: 1, flatShading: true });
+    const trunkMat = new THREE.MeshStandardMaterial({ color: '#4a3a2b', roughness: 1 });
+    this.extraGroundMats.push({ mat: crownMat, key: 'grass' });
+    const COUNT = 260;
+    const crowns = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), crownMat, COUNT);
+    const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.12, 0.16, 1, 5), trunkMat, COUNT);
+    crowns.castShadow = false;
+    crowns.receiveShadow = false;
+    const treeTints = ['#4d6342', '#5b7048', '#67794f', '#435a3c', '#71805a'];
+    const tintColor = new THREE.Color();
+    const mtx = new THREE.Matrix4();
+    const quat = new THREE.Quaternion();
+    const pos = new THREE.Vector3();
+    const scl = new THREE.Vector3();
+    for (let i = 0; i < COUNT; i += 1) {
+      const a = rand(0, Math.PI * 2);
+      const r = rand(inner + 4, inner + 130);
+      const h = rand(3.6, 7.4);
+      const x = Math.cos(a) * r;
+      const z = Math.sin(a) * r;
+      const rr = h * rand(0.3, 0.45);
+      quat.setFromEuler(new THREE.Euler(0, rand(0, Math.PI), 0));
+      // 树冠
+      pos.set(x, h * 0.72, z);
+      scl.set(rr, rr * rand(0.8, 1.15), rr);
+      mtx.compose(pos, quat, scl);
+      crowns.setMatrixAt(i, mtx);
+      crowns.setColorAt(i, tintColor.set(treeTints[i % treeTints.length]));
+      // 树干
+      pos.set(x, h * 0.28, z);
+      scl.set(1, h * 0.55, 1);
+      mtx.compose(pos, quat, scl);
+      trunks.setMatrixAt(i, mtx);
+    }
+    crowns.instanceMatrix.needsUpdate = true;
+    if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
+    trunks.instanceMatrix.needsUpdate = true;
+    g.add(crowns, trunks);
+
+    // 远处林带：一圈压暗的树冠剪影，把地平线从“空草地”变成有纵深的山林
+    const beltMat = new THREE.MeshStandardMaterial({ color: '#44583f', roughness: 1, flatShading: true });
+    this.extraGroundMats.push({ mat: beltMat, key: 'grass' });
+    const BELT = 220;
+    const belt = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 6), beltMat, BELT);
+    for (let i = 0; i < BELT; i += 1) {
+      const a = (i / BELT) * Math.PI * 2 + rand(-0.02, 0.02);
+      const r = rand(inner + 150, inner + 250);
+      const h = rand(9, 20);
+      quat.setFromEuler(new THREE.Euler(0, rand(0, Math.PI), 0));
+      pos.set(Math.cos(a) * r, h / 2 - 3, Math.sin(a) * r);
+      scl.set(h * rand(0.28, 0.45), h, h * rand(0.28, 0.45));
+      mtx.compose(pos, quat, scl);
+      belt.setMatrixAt(i, mtx);
+    }
+    belt.instanceMatrix.needsUpdate = true;
+    g.add(belt);
+
+    // 丘陵：低多边形脊线，颜色往雾里靠；远排高、近排矮，叠出层次
+    const hillMat = new THREE.MeshStandardMaterial({ color: '#63775f', roughness: 1, flatShading: true });
+    const hillFar = new THREE.MeshStandardMaterial({ color: '#7d9088', roughness: 1, flatShading: true });
+    for (let i = 0; i < 22; i += 1) {
+      const a = (i / 22) * Math.PI * 2 + rand(-0.12, 0.12);
+      const far = i % 2 === 0;
+      const r = far ? rand(inner + 280, inner + 400) : rand(inner + 190, inner + 260);
+      const h = far ? rand(26, 46) : rand(12, 22);
+      const geo = new THREE.ConeGeometry(rand(120, 220), h, 7, 1);
+      const m = new THREE.Mesh(geo, far ? hillFar : hillMat);
+      m.position.set(Math.cos(a) * r, h / 2 - 6, Math.sin(a) * r);
+      m.rotation.y = rand(0, Math.PI);
+      m.scale.z = rand(1.1, 2.2);
+      g.add(m);
+    }
+
+    g.userData.far = true;
+    this.scene.add(g);
+    this.farGroup = g;
+
+    // 河岸芦苇、田埂灌丛、空中飞鸟：远景里的“活物”，让背景不空
+    this.buildFarDetails(town, g);
+    this.buildFarRidges(g);
+  }
+
+  // 远山剪影：两圈锥体山脊，颜色跟着雾色走（不吃雾、不参与雪/湿调色），撑出远景纵深
+  // 只在人视高度显示：轴测/俯视时它们是"挡在田前面的浅色三角"，反而破坏画面
+  buildFarRidges(parent) {
+    this.ridges = this.ridges || [];
+    this.ridgeGroup = new THREE.Group();
+    parent.add(this.ridgeGroup);
+    const rings = [
+      { r: [1150, 1380], h: [80, 140], rad: [190, 290], shade: 0.90, n: 10 },
+      { r: [1550, 1950], h: [110, 210], rad: [250, 420], shade: 0.96, n: 12 },
+    ];
+    rings.forEach((ring, ri) => {
+      for (let i = 0; i < ring.n; i += 1) {
+        const a = (i / ring.n) * Math.PI * 2 + ri * 0.35 + (Math.random() - 0.5) * 0.18;
+        const r = ring.r[0] + Math.random() * (ring.r[1] - ring.r[0]);
+        const h = ring.h[0] + Math.random() * (ring.h[1] - ring.h[0]);
+        const rad = ring.rad[0] + Math.random() * (ring.rad[1] - ring.rad[0]);
+        const mat = new THREE.MeshBasicMaterial({ color: '#c9d5da', fog: false });
+        mat.userData.ridgeShade = ring.shade;
+        const peak = new THREE.Mesh(new THREE.ConeGeometry(rad, h, 9, 1), mat);
+        peak.position.set(Math.cos(a) * r, h / 2 - 8, Math.sin(a) * r);
+        peak.rotation.y = Math.random() * Math.PI;
+        peak.scale.z = 0.55 + Math.random() * 0.35;
+        this.ridgeGroup.add(peak);
+        this.ridges.push(mat);
+      }
+    });
+  }
+
+  stepRidges() {
+    if (!this.ridges?.length || !this.scene.fog) return;
+    const fog = this.scene.fog.color;
+    this.ridges.forEach((m) => {
+      m.color.copy(fog).multiplyScalar(m.userData.ridgeShade || 0.9);
+    });
+    if (this.ridgeGroup) this.ridgeGroup.visible = this.camera.position.y <= 60;
+  }
+
+  buildFarDetails(town, parent) {
+    const rand = (a, b) => a + Math.random() * (b - a);
+    const mtx = new THREE.Matrix4();
+    const quat = new THREE.Quaternion();
+    const pos = new THREE.Vector3();
+    const scl = new THREE.Vector3();
+
+    const canal = town.canal;
+    if (canal) {
+      const reedMat = new THREE.MeshStandardMaterial({ color: '#8b9660', roughness: 1 });
+      const blades = 260;
+      const reeds = new THREE.InstancedMesh(new THREE.BoxGeometry(0.06, 1, 0.06), reedMat, blades);
+      for (let i = 0; i < blades; i += 1) {
+        const side = i % 2 ? 1 : -1;
+        const x = canal.x + rand(-canal.w / 2 + 1, canal.w / 2 - 1);
+        const z = canal.z + side * (canal.d / 2 - rand(0.2, 0.9));
+        const h = rand(0.7, 1.5);
+        quat.setFromEuler(new THREE.Euler(rand(-0.12, 0.12), rand(0, Math.PI), rand(-0.12, 0.12)));
+        pos.set(x, h / 2 - 0.3, z);
+        scl.set(1, h, 1);
+        mtx.compose(pos, quat, scl);
+        reeds.setMatrixAt(i, mtx);
+      }
+      reeds.instanceMatrix.needsUpdate = true;
+      parent.add(reeds);
+    }
+
+    // 灌丛
+    const bushMat = new THREE.MeshStandardMaterial({ color: '#5d7247', roughness: 1, flatShading: true });
+    const bushCount = 46;
+    const bushes = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), bushMat, bushCount);
+    const inner = Math.max(town.site.width, town.site.depth) / 2 + 14;
+    for (let i = 0; i < bushCount; i += 1) {
+      const a = rand(0, Math.PI * 2);
+      const r = rand(inner, inner + 90);
+      const s = rand(0.8, 2.1);
+      quat.setFromEuler(new THREE.Euler(0, rand(0, Math.PI), 0));
+      pos.set(Math.cos(a) * r, s * 0.42, Math.sin(a) * r);
+      scl.set(s, s * rand(0.6, 0.9), s);
+      mtx.compose(pos, quat, scl);
+      bushes.setMatrixAt(i, mtx);
+    }
+    bushes.instanceMatrix.needsUpdate = true;
+    parent.add(bushes);
+
+    // 飞鸟
+    const c = document.createElement('canvas');
+    c.width = 64; c.height = 32;
+    const ctx = c.getContext('2d');
+    ctx.strokeStyle = '#2b3038';
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(4, 22); ctx.quadraticCurveTo(18, 6, 32, 18);
+    ctx.quadraticCurveTo(46, 6, 60, 22);
+    ctx.stroke();
+    const birdTex = new THREE.CanvasTexture(c);
+    birdTex.colorSpace = THREE.SRGBColorSpace;
+    this.birds = [];
+    for (let i = 0; i < 10; i += 1) {
+      const mat = new THREE.SpriteMaterial({
+        map: birdTex, transparent: true, opacity: 0.55, depthWrite: false, fog: true,
+        color: new THREE.Color('#3d444c'),
+      });
+      const s = new THREE.Sprite(mat);
+      const scale = rand(0.7, 1.2);
+      s.scale.set(scale * 2, scale, 1);
+      s.userData = {
+        r: rand(70, 180),
+        y: rand(30, 52),
+        speed: rand(0.05, 0.1) * (i % 2 ? 1 : -1),
+        phase: rand(0, Math.PI * 2),
+      };
+      parent.add(s);
+      this.birds.push(s);
+    }
+  }
+
+  disposeSurroundings() {
+    this.birds = [];
+    if (!this.farGroup) return;
+    this.farGroup.traverse((o) => {
+      if (o.isSprite) {
+        o.material?.map?.dispose?.();
+        o.material?.dispose?.();
+      } else if (o.isMesh) {
+        o.geometry?.dispose?.();
+        // 材质可能是共享的，逐个释放但保留缓存贴图
+        o.material?.map?.dispose?.();
+        o.material?.dispose?.();
+      }
+    });
+    this.farGroup.removeFromParent();
+    this.farGroup = null;
+  }
+
+  stepBirds(dt) {
+    if (!this.birds?.length) return;
+    this.birdTime = (this.birdTime || 0) + dt;
+    this.birds.forEach((b) => {
+      const u = b.userData;
+      u.phase += u.speed * dt;
+      b.position.set(Math.cos(u.phase) * u.r, u.y + Math.sin(u.phase * 2.3) * 1.6, Math.sin(u.phase) * u.r * 0.7);
+      // 扇翅：纵向压缩
+      const flap = 0.55 + Math.abs(Math.sin(this.birdTime * 6 + u.phase * 3)) * 0.6;
+      b.scale.y = b.scale.x * 0.5 * flap;
+    });
+  }
+
+  updateSun(town) {    const span = Math.max(town.site.width, town.site.depth) * 0.85;
     this.sun.position.set(-span * 0.55, span * 1.15, span * 0.75);
     const cam = this.sun.shadow.camera;
     cam.left = -span;
@@ -302,10 +697,24 @@ export class TownViewer {
     const { width, depth } = town.site;
     const canal = town.canal;
     const mat = this.mats.grass;
+    // 贴图按世界尺寸平铺：否则一整块 130m 的草地只有一张 512 图，看着像纯色板
+    const tiled = (base, rx, ry, key) => {
+      const m = base.clone();
+      m.map = base.map ? base.map.clone() : null;
+      if (m.map) {
+        m.map.wrapS = THREE.RepeatWrapping;
+        m.map.wrapT = THREE.RepeatWrapping;
+        m.map.repeat.set(Math.max(1, rx), Math.max(1, ry));
+        m.map.needsUpdate = true;
+      }
+      if (key) this.extraGroundMats.push({ mat: m, key });
+      return m;
+    };
+    const grassSlab = (w, d) => tiled(mat, (w + 1) / 9, (d + 1) / 9, 'grass');
     const makeSlab = (x, z, w, d) => {
       const g = new THREE.PlaneGeometry(w, d);
       g.rotateX(-Math.PI / 2);
-      const m = new THREE.Mesh(g, mat);
+      const m = new THREE.Mesh(g, grassSlab(w, d));
       m.position.set(x, 0, z);
       m.receiveShadow = true;
       return m;
@@ -333,13 +742,42 @@ export class TownViewer {
       parent.add(makeBase(0, 0, width + 1.2, depth + 1.2));
     }
 
-    // 场地外的远景地面
-    const outer = new THREE.Mesh(new THREE.PlaneGeometry(900, 900), this.mats.grass);
+    // 场地外的远景地面：铺到 2600m，否则宽画幅下能看到地面边缘的斜切缝
+    const outer = new THREE.Mesh(new THREE.PlaneGeometry(2600, 2600), tiled(mat, 260, 260, 'grass'));
     outer.rotation.x = -Math.PI / 2;
     outer.position.y = -0.62;
     outer.receiveShadow = true;
     outer.name = '__outer__';
     parent.add(outer);
+
+    // 大尺度色斑：细密草地贴图之外再压一层云状深浅，远处才不会是一整块纯绿
+    const patchMap = patchTexture();
+    patchMap.wrapS = THREE.RepeatWrapping;
+    patchMap.wrapT = THREE.RepeatWrapping;
+    patchMap.repeat.set(7, 7);
+    const patch = new THREE.Mesh(
+      new THREE.PlaneGeometry(2600, 2600),
+      new THREE.MeshBasicMaterial({
+        map: patchMap, transparent: true, depthWrite: false, opacity: 0.55, fog: true,
+      }),
+    );
+    patch.rotation.x = -Math.PI / 2;
+    patch.position.y = -0.6;
+    patch.renderOrder = -1;
+    parent.add(patch);
+
+    // 积雪覆盖层：草地/路面都是贴图上色，靠材质 color 变不白，铺一层渐显的雪面
+    const snowGround = new THREE.Mesh(
+      new THREE.PlaneGeometry(2600, 2600),
+      new THREE.MeshBasicMaterial({
+        color: '#eef3f7', transparent: true, opacity: 0, depthWrite: false, fog: true,
+      }),
+    );
+    snowGround.rotation.x = -Math.PI / 2;
+    snowGround.position.y = 0.08;
+    snowGround.renderOrder = 1;
+    parent.add(snowGround);
+    this.snowGround = snowGround;
   }
 
   buildWater(town, parent) {
@@ -363,10 +801,124 @@ export class TownViewer {
       cap.position.set(canal.x, 0.06, canal.z + s * (canal.d / 2 + edge / 2));
       cap.receiveShadow = true;
       parent.add(cap);
+
+      // 岸边泡沫带：让水面和石墙之间有过渡，不再是一条硬边
+      const foam = new THREE.Mesh(
+        new THREE.PlaneGeometry(canal.w, 0.9),
+        new THREE.MeshBasicMaterial({
+          map: foamTexture(), transparent: true, opacity: 0.45, depthWrite: false, fog: true,
+        }),
+      );
+      foam.rotation.x = -Math.PI / 2;
+      foam.position.set(canal.x, -0.4, canal.z + s * (canal.d / 2 - 0.45));
+      foam.renderOrder = 1;
+      parent.add(foam);
+      (this.foams = this.foams || []).push({ mesh: foam, base: 0.45 });
     });
+
+    // 雪天岸线：石墙压顶与河面交界处积一层薄雪，靠 stepFoam 按 snowCover 渐显
+    this.snowShores = this.snowShores || [];
+    [-1, 1].forEach((s) => {
+      const shore = new THREE.Mesh(
+        new THREE.PlaneGeometry(canal.w, 1.5),
+        new THREE.MeshStandardMaterial({
+          color: '#f4f8fa', roughness: 0.85, transparent: true, opacity: 0, depthWrite: false,
+        }),
+      );
+      shore.rotation.x = -Math.PI / 2;
+      shore.position.set(canal.x, 0.16, canal.z + s * (canal.d / 2 + 0.05));
+      shore.receiveShadow = true;
+      shore.visible = false;
+      parent.add(shore);
+      this.snowShores.push(shore);
+    });
+
+    this.buildRiverOutskirts(canal, parent);
+  }
+
+  // 河道出镇：沿两端继续流进田野，避免水在镇界处被一刀切断
+  buildRiverOutskirts(canal, parent) {
+    const seg = 170;
+    const N = 4;
+    // 镇外河段用同一套水材质，只把“浅水/天光”权重调高：俯视时不会黑成一条柏油路
+    const outerWater = this.mats.water.clone();
+    outerWater.uniforms = THREE.UniformsUtils.clone(this.mats.water.uniforms);
+    outerWater.uniforms.uTint.value = 1.15;
+    if (this.env?.waterMaterials) this.env.waterMaterials.push(outerWater);
+    const soil = new THREE.MeshStandardMaterial({ color: '#8c8365', roughness: 1, flatShading: true });
+    const bladeList = [];
+    [-1, 1].forEach((dir) => {
+      // 镇界处的涵洞端墙：把镇内低水位与镇外河面接起来，别让水凭空断掉
+      const wx = canal.x + dir * canal.w / 2;
+      const head = new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.35, canal.d + 0.8), this.mats.stone);
+      head.position.set(wx, -0.6, canal.z);
+      head.castShadow = true;
+      head.receiveShadow = true;
+      parent.add(head);
+      const hole = new THREE.Mesh(
+        new THREE.BoxGeometry(0.16, 0.62, canal.d * 0.62),
+        new THREE.MeshStandardMaterial({ color: '#101b1d', roughness: 1 }),
+      );
+      hole.position.set(wx + dir * 0.26, -0.28, canal.z);
+      parent.add(hole);
+
+      let zCur = canal.z;
+      for (let i = 0; i < N; i += 1) {
+        const wd = canal.d * (1 - i * 0.055);
+        zCur += dir * (1.8 + i * 1.6);
+        const cx = canal.x + dir * (canal.w / 2 + seg * (i + 0.5));
+        const water = new THREE.Mesh(new THREE.PlaneGeometry(seg + 1.4, wd), outerWater);
+        water.rotation.x = -Math.PI / 2;
+        water.position.set(cx, 0.03, zCur);
+        parent.add(water);
+        [-1, 1].forEach((s) => {
+          const strip = new THREE.Mesh(new THREE.PlaneGeometry(seg + 1.4, 1.7), soil);
+          strip.rotation.x = -Math.PI / 2;
+          strip.position.set(cx, 0.05, zCur + s * (wd / 2 + 0.75));
+          strip.receiveShadow = true;
+          parent.add(strip);
+        });
+        for (let k = 0; k < 22; k += 1) {
+          const side = k % 2 ? 1 : -1;
+          bladeList.push({
+            x: cx + (Math.random() - 0.5) * seg,
+            z: zCur + side * (wd / 2 - 0.1 + Math.random() * 0.9),
+            h: 0.7 + Math.random() * 0.9,
+          });
+        }
+      }
+    });
+    if (bladeList.length) {
+      const reedMat = new THREE.MeshStandardMaterial({ color: '#8b9660', roughness: 1 });
+      const reeds = new THREE.InstancedMesh(new THREE.BoxGeometry(0.06, 1, 0.06), reedMat, bladeList.length);
+      const mtx = new THREE.Matrix4();
+      const quat = new THREE.Quaternion();
+      const pos = new THREE.Vector3();
+      const scl = new THREE.Vector3();
+      bladeList.forEach((b, i) => {
+        quat.setFromEuler(new THREE.Euler((Math.random() - 0.5) * 0.24, Math.random() * Math.PI, (Math.random() - 0.5) * 0.24));
+        pos.set(b.x, b.h / 2 - 0.15, b.z);
+        scl.set(1, b.h, 1);
+        mtx.compose(pos, quat, scl);
+        reeds.setMatrixAt(i, mtx);
+      });
+      reeds.instanceMatrix.needsUpdate = true;
+      parent.add(reeds);
+    }
   }
 
   buildStreets(town, parent) {
+    const tiled = (base, rx, ry) => {
+      const m = base.clone();
+      m.map = base.map ? base.map.clone() : null;
+      if (m.map) {
+        m.map.wrapS = THREE.RepeatWrapping;
+        m.map.wrapT = THREE.RepeatWrapping;
+        m.map.repeat.set(Math.max(1, rx), Math.max(1, ry));
+        m.map.needsUpdate = true;
+      }
+      return m;
+    };
     (town.streets || []).forEach((s) => {
       const len = Math.abs(s.x2 - s.x1) || 1;
       const horizontal = Math.abs(s.x2 - s.x1) >= Math.abs(s.z2 - s.z1);
@@ -376,7 +928,8 @@ export class TownViewer {
       const cz = horizontal ? s.z1 : (s.z1 + s.z2) / 2;
       const geo = new THREE.PlaneGeometry(w, d);
       geo.rotateX(-Math.PI / 2);
-      const mesh = new THREE.Mesh(geo, s.kind === 'main' ? this.mats.road : this.mats.paving);
+      const base = s.kind === 'main' ? this.mats.road : this.mats.paving;
+      const mesh = new THREE.Mesh(geo, tiled(base, w / 7, Math.max(1, d / 7), 'road'));
       mesh.position.set(cx, 0.03, cz);
       mesh.receiveShadow = true;
       parent.add(mesh);
@@ -385,7 +938,7 @@ export class TownViewer {
         [-1, 1].forEach((side) => {
           const walk = new THREE.PlaneGeometry(w, 2.4);
           walk.rotateX(-Math.PI / 2);
-          const wm = new THREE.Mesh(walk, this.mats.paving);
+          const wm = new THREE.Mesh(walk, tiled(this.mats.paving, w / 2.4, 1, 'paving'));
           wm.position.set(cx, 0.026, cz + side * (s.width / 2 + 1.2));
           wm.receiveShadow = true;
           parent.add(wm);
@@ -403,10 +956,19 @@ export class TownViewer {
     if (!p) return;
     const geo = new THREE.PlaneGeometry(p.w, p.d);
     geo.rotateX(-Math.PI / 2);
-    const mesh = new THREE.Mesh(geo, this.mats.paving);
+    const mat = this.mats.paving.clone();
+    mat.map = this.mats.paving.map ? this.mats.paving.map.clone() : null;
+    if (mat.map) {
+      mat.map.wrapS = THREE.RepeatWrapping;
+      mat.map.wrapT = THREE.RepeatWrapping;
+      mat.map.repeat.set(Math.max(1, p.w / 4), Math.max(1, p.d / 4));
+      mat.map.needsUpdate = true;
+    }
+    const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(p.x, 0.035, p.z);
     mesh.receiveShadow = true;
     parent.add(mesh);
+    this.extraGroundMats.push({ mat, key: 'paving' });
   }
 
   buildTrees(town, parent) {
@@ -729,6 +1291,28 @@ export class TownViewer {
       batch.box('wood', w * 0.42, 0.44, 0.1, 0, baseY + 2.95, d / 2 + 0.12);
     }
 
+    // 骑楼：临街柱廊 + 檐廊顶，把零散店铺连成一条有顶的街
+    if (plot.arcade) {
+      const aw = w * 0.98;
+      const depth = 1.9;
+      const colH = Math.min(3.05, storeyH - 0.1);
+      const zf = d / 2 + depth - 0.2;
+      [-0.46, -0.16, 0.16, 0.46].forEach((k) => {
+        batch.box('trim', 0.17, colH, 0.17, k * w, baseY + colH / 2, zf);
+      });
+      batch.box('wood', aw + 0.24, 0.2, 0.2, 0, baseY + colH + 0.06, zf);
+      const plate = new THREE.BoxGeometry(aw, 0.12, depth + 0.55);
+      plate.rotateX(-0.085);
+      plate.translate(0, baseY + colH + 0.22, d / 2 + depth / 2 + 0.05);
+      batch.push('roof', plate);
+      batch.box('trim', aw + 0.3, 0.13, 0.13, 0, baseY + colH + 0.1, zf + 0.22);
+      if (detailHigh) {
+        [-0.3, 0, 0.3].forEach((k) => {
+          batch.box('lamp', 0.25, 0.3, 0.25, k * w, baseY + colH - 0.28, zf - 0.24);
+        });
+      }
+    }
+
     // 屋顶（两种屋脊方向：顺街 'x' / 山墙临街 'z'）
     const pitch = (roof.pitch || 30) * (Math.PI / 180);
     const overhang = roof.overhang ?? 0.7;
@@ -743,6 +1327,10 @@ export class TownViewer {
         g.rotateX(s * pitch);
         g.translate(0, topY + rise / 2, s * (half / 2));
         batch.push('roof', g);
+        const cap = new THREE.BoxGeometry(w + overhang * 2 - 0.18, 0.07, slopeLen - 0.08);
+        cap.rotateX(s * pitch);
+        cap.translate(0, topY + rise / 2 + 0.13, s * (half / 2));
+        batch.push('snowRoof', cap);
       });
       batch.box('trim', w + overhang * 2 + 0.1, 0.18, 0.26, 0, topY + rise + 0.02, 0);
       batch.push('wall', gableEnds(w, d, rise));
@@ -763,6 +1351,10 @@ export class TownViewer {
         g.rotateZ(-s * pitch);
         g.translate(s * (half / 2), topY + rise / 2, 0);
         batch.push('roof', g);
+        const cap = new THREE.BoxGeometry(slopeLen - 0.08, 0.07, d + overhang * 2 - 0.18);
+        cap.rotateZ(-s * pitch);
+        cap.translate(s * (half / 2), topY + rise / 2 + 0.13, 0);
+        batch.push('snowRoof', cap);
       });
       batch.box('trim', 0.26, 0.18, d + overhang * 2 + 0.1, 0, topY + rise + 0.02, 0);
       const gable = gableEnds(d, w, rise);
@@ -1051,123 +1643,35 @@ export class TownViewer {
   }
 
   // ------------------------------------------------------------------ 天气
+  // 雨雪粒子、水花、积水与积雪都由环境层统一管理，这里只保留对外接口
   buildWeather(parent) {
-    const makePoints = (count, size, color, opacity, span, height) => {
-      const pos = new Float32Array(count * 3);
-      for (let i = 0; i < count; i += 1) {
-        pos[i * 3] = (Math.random() - 0.5) * span;
-        pos[i * 3 + 1] = Math.random() * height;
-        pos[i * 3 + 2] = (Math.random() - 0.5) * span;
-      }
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-      const mat = new THREE.PointsMaterial({
-        color, size, transparent: true, opacity, depthWrite: false, sizeAttenuation: true,
-        fog: false,
-      });
-      const pts = new THREE.Points(geo, mat);
-      pts.frustumCulled = false;
-      pts.visible = false;
-      return pts;
-    };
-    // 雨丝用线段画，才有“斜线”的雨感
-    const makeRain = (count, len, span, height) => {
-      const pos = new Float32Array(count * 6);
-      for (let i = 0; i < count; i += 1) {
-        const x = (Math.random() - 0.5) * span;
-        const y = Math.random() * height;
-        const z = (Math.random() - 0.5) * span;
-        pos[i * 6] = x; pos[i * 6 + 1] = y; pos[i * 6 + 2] = z;
-        pos[i * 6 + 3] = x - 0.3 * len; pos[i * 6 + 4] = y - len; pos[i * 6 + 5] = z;
-      }
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-      const mat = new THREE.LineBasicMaterial({ color: '#d5e4ef', transparent: true, opacity: 0.42, depthWrite: false, fog: false });
-      const rain = new THREE.LineSegments(geo, mat);
-      rain.frustumCulled = false;
-      rain.visible = false;
-      rain.userData.len = len;
-      return rain;
-    };
-    const span = 170;
-    const height = 58;
-    const g = new THREE.Group();
-    g.name = '天气';
-    this.rain = makeRain(2000, 1.5, span, height);
-    this.snow = makePoints(2800, 0.26, '#ffffff', 0.9, span, height);
-    this.rainSpan = span;
-    this.rainHeight = height;
-    g.add(this.rain, this.snow);
-    g.visible = true;
-    parent.add(g);
-    this.weatherGroup = g;
+    this.weatherGroup = this.env.weatherGroup;
+    this.rain = this.env.rain;
+    this.snow = this.env.snow;
+    this.splash = this.env.splash;
+    this.rainSpan = this.env.precipSpan;
+    this.rainHeight = this.env.precipHeight;
     this.weather = this.weather || 'clear';
-    this.applyWeather();
+    this.env.setWeather(this.weather);
   }
 
   setWeather(mode = 'clear') {
     this.weather = mode;
-    this.applyWeather();
+    this.env.setWeather(mode);
     this.applyTimeOfDay(this.timeOfDay);
     return mode;
   }
 
   applyWeather() {
-    if (!this.rain) return;
-    this.rain.visible = this.weather === 'rain';
-    this.snow.visible = this.weather === 'snow';
+    this.env.setWeather(this.weather);
   }
 
   stepWeather(dt) {
-    if (!this.rain) return;
-    const span = this.rainSpan;
-    const height = this.rainHeight;
-    if (this.rain.visible) {
-      const arr = this.rain.geometry.attributes.position.array;
-      const len = this.rain.userData.len || 1.5;
-      const fall = 30 * dt;
-      const drift = 0.3 * len;
-      for (let i = 0; i < arr.length; i += 6) {
-        arr[i + 1] -= fall;
-        arr[i + 4] -= fall;
-        if (arr[i + 1] < 0) {
-          const x = (Math.random() - 0.5) * span;
-          const z = (Math.random() - 0.5) * span;
-          arr[i] = x; arr[i + 1] = height; arr[i + 2] = z;
-          arr[i + 3] = x - drift; arr[i + 4] = height - len; arr[i + 5] = z;
-        }
-      }
-      this.rain.geometry.attributes.position.needsUpdate = true;
-    }
-    if (this.snow.visible) {
-      const arr = this.snow.geometry.attributes.position.array;
-      for (let i = 0; i < arr.length; i += 3) {
-        arr[i + 1] -= 2.4 * dt;
-        arr[i] += Math.sin(this.lifeTime * 1.2 + i * 0.7) * 0.9 * dt;
-        if (arr[i + 1] < 0) {
-          arr[i + 1] = height;
-          arr[i] = (Math.random() - 0.5) * span;
-          arr[i + 2] = (Math.random() - 0.5) * span;
-        }
-      }
-      this.snow.geometry.attributes.position.needsUpdate = true;
-    }
+    this.env.stepWeather(dt);
   }
 
-  // 天气对光照/雾气的影响（在昼夜设置之后叠加）
   applyWeatherMood() {
-    if (!this.weather || this.weather === 'clear') return;
-    const rain = this.weather === 'rain';
-    this.sun.intensity *= rain ? 0.42 : 0.78;
-    this.hemi.intensity *= rain ? 0.85 : 1.0;
-    const fog = this.scene.fog;
-    if (fog) {
-      fog.near *= rain ? 0.55 : 0.8;
-      fog.far *= rain ? 0.62 : 0.85;
-      if (rain) fog.color.lerp(new THREE.Color('#8c99a5'), 0.45);
-    }
-    if (rain && this.scene.background?.isColor) this.scene.background.lerp(new THREE.Color('#8c99a5'), 0.4);
-    if (!rain && this.scene.background?.isColor) this.scene.background.lerp(new THREE.Color('#eef3f7'), 0.3);
+    this.env.applyWeatherMood();
   }
 
   // ------------------------------------------------------------- 居民诉求
@@ -1267,10 +1771,42 @@ export class TownViewer {
     }
     const g = new THREE.Group();
     g.name = '夜间灯';
-    (town.lamps || []).slice(0, 14).forEach((l) => {
-      const light = new THREE.PointLight(0xffb066, 0, 7, 2);
-      light.position.set(l.x, 3.1, l.z);
-      g.add(light);
+    this.wetGlows = [];
+    const glow = glowTexture();
+    (town.lamps || []).slice(0, 26).forEach((l, i) => {
+      if (i < 14) {
+        const light = new THREE.PointLight(0xffb066, 0, 11, 2);
+        light.position.set(l.x, 3.1, l.z);
+        g.add(light);
+      }
+      // 灯下地面光斑：只有 14 盏点光源照不满整条街，靠加色贴片补出“灯是亮的”
+      const pool = new THREE.Mesh(
+        new THREE.PlaneGeometry(6.5, 6.5),
+        new THREE.MeshBasicMaterial({
+          map: glow, color: 0xffb066, transparent: true, opacity: 0.5,
+          blending: THREE.AdditiveBlending, depthWrite: false, fog: true,
+        }),
+      );
+      pool.rotation.x = -Math.PI / 2;
+      pool.position.set(l.x, 0.06, l.z);
+      pool.renderOrder = 2;
+      g.add(pool);
+
+      // 湿路面上的灯光倒影：一条顺着街面拉长的暖色光带，雨后夜里才显
+      const streak = new THREE.Mesh(
+        new THREE.PlaneGeometry(1.0, 6.5),
+        new THREE.MeshBasicMaterial({
+          map: glow, color: 0xffb066, transparent: true, opacity: 0,
+          blending: THREE.AdditiveBlending, depthWrite: false, fog: true,
+        }),
+      );
+      streak.rotation.x = -Math.PI / 2;
+      streak.position.set(l.x, 0.062, l.z + 3.4);
+      streak.renderOrder = 2;
+      streak.userData.wetReflect = true;
+      g.add(streak);
+      this.wetGlows = this.wetGlows || [];
+      this.wetGlows.push(streak);
     });
     g.visible = false;
     group.add(g);
@@ -1279,63 +1815,27 @@ export class TownViewer {
 
   applyTimeOfDay(mode = this.timeOfDay) {
     this.timeOfDay = mode;
-    const sun = this.sun;
+    const span = this.town ? Math.max(this.town.site.width, this.town.site.depth) * 0.85 : 120;
+    this.env.setTime(mode, span);
+
     if (mode === 'night') {
-      this.scene.background = new THREE.Color('#0e1622');
-      this.scene.fog = new THREE.Fog('#0e1622', 90, 340);
-      this.hemi.color.set('#2b3d5c');
-      this.hemi.groundColor.set('#151a22');
-      this.hemi.intensity = 0.3;
-      sun.color.set('#7f9ac4');
-      sun.intensity = 0.28;
-      this.fill.color.set('#4a6390');
-      this.fill.intensity = 0.12;
-      this.scene.environmentIntensity = 0.1;
-      this.renderer.toneMappingExposure = 1.15;
       if (this.lampMat) { this.lampMat.emissive.set('#ffbe7a'); this.lampMat.emissiveIntensity = 3.2; }
       if (this.glassMat) { this.glassMat.emissive.set('#ffb877'); this.glassMat.emissiveIntensity = 1.05; this.glassMat.color.set('#3a2a18'); }
-      if (this.waterMat) this.waterMat.color.set('#1f2c33');
     } else if (mode === 'dusk') {
-      this.scene.background = new THREE.Color('#e6c3a4');
-      this.scene.fog = new THREE.Fog('#e6c3a4', 140, 400);
-      this.hemi.color.set('#ffd6b0');
-      this.hemi.groundColor.set('#8c7663');
-      this.hemi.intensity = 0.45;
-      sun.color.set('#ff9c58');
-      sun.intensity = 1.15;
-      if (this.town) {
-        const span = Math.max(this.town.site.width, this.town.site.depth) * 0.85;
-        sun.position.set(-span * 0.9, span * 0.36, span * 0.55);
-      }
-      this.fill.color.set('#9fb7d6');
-      this.fill.intensity = 0.2;
-      this.scene.environmentIntensity = 0.26;
-      this.renderer.toneMappingExposure = 1.05;
       if (this.lampMat) { this.lampMat.emissive.set('#ffb066'); this.lampMat.emissiveIntensity = 1.5; }
       if (this.glassMat) { this.glassMat.emissive.set('#ff9c5a'); this.glassMat.emissiveIntensity = 0.35; this.glassMat.color.set('#2b3742'); }
-      if (this.waterMat) this.waterMat.color.set('#4a5a53');
     } else {
-      this.scene.background = new THREE.Color('#dfe8ef');
-      this.scene.fog = new THREE.Fog('#dfe8ef', 160, 420);
-      this.hemi.color.set('#d6e6f5');
-      this.hemi.groundColor.set('#c8c0ae');
-      this.hemi.intensity = 0.55;
-      sun.color.set('#fff0d8');
-      sun.intensity = 2.0;
-      this.fill.color.set('#c3d8ec');
-      this.fill.intensity = 0.3;
-      this.scene.environmentIntensity = 0.38;
-      this.renderer.toneMappingExposure = 1.0;
       if (this.lampMat) { this.lampMat.emissive.set('#ffbe7a'); this.lampMat.emissiveIntensity = 0.7; }
       if (this.glassMat) { this.glassMat.emissive.set('#000000'); this.glassMat.emissiveIntensity = 0; this.glassMat.color.set('#2b3742'); }
-      if (this.waterMat) this.waterMat.color.set('#3d5a55');
-      if (this.town) this.updateSun(this.town);
     }
     if (this.nightGroup) {
-      this.nightGroup.visible = mode === 'night';
-      this.nightGroup.children.forEach((l) => { l.intensity = mode === 'night' ? 5.5 : 0; });
+      this.nightGroup.visible = mode !== 'day';
+      const wetBoost = this.weather === 'rain' ? 1.45 : 1;
+      this.nightGroup.children.forEach((l) => {
+        if (l.isPointLight) l.intensity = mode === 'night' ? 5.5 : 0;
+        else if (l.material && !l.userData.wetReflect) l.material.opacity = Math.min(0.9, (mode === 'night' ? 0.55 : 0.18) * wetBoost);
+      });
     }
-    this.applyWeatherMood();
   }
 
   setTimeOfDay(mode) {
@@ -1409,6 +1909,259 @@ export class TownViewer {
     return this.canvas.toDataURL('image/png');
   }
 
+  /** 小镇名片：把当前视角和镇名/指标/宜居评级拼成一张可直接分享的海报。 */
+  exportCard() {
+    if (!this.town) return null;
+    const W = 1600;
+    const SHOT = 880;
+    const FOOT = 290;
+    const oldSize = this.renderer.getSize(new THREE.Vector2());
+    const oldAspect = this.camera.aspect;
+    const oldPos = this.camera.position.clone();
+    const oldQuat = this.camera.quaternion.clone();
+    const oldTarget = this.controls?.target?.clone();
+    this.renderer.setSize(W, SHOT, false);
+    this.camera.aspect = W / SHOT;
+    this.camera.updateProjectionMatrix();
+
+    // 出图前按镇域重新取景：保持当前视角方向，用投影包围盒迭代收紧构图
+    if (this.controls?.target) {
+      const site = this.town.site || {};
+      const hw = (site.width || 240) / 2 + 4;
+      const hd = (site.depth || 160) / 2 + 4;
+      const center = new THREE.Vector3(0, 3, 0);
+      const dir = this.camera.position.clone().sub(oldTarget).normalize();
+      let dist = this.camera.position.distanceTo(oldTarget);
+      const corners = [];
+      [-1, 1].forEach((sx) => [-1, 1].forEach((sz) => [0, 16].forEach((y) => {
+        corners.push(new THREE.Vector3(sx * hw, y, sz * hd));
+      })));
+      for (let pass = 0; pass < 4; pass += 1) {
+        this.camera.position.copy(center).add(dir.clone().multiplyScalar(dist));
+        this.camera.lookAt(center);
+        this.camera.updateMatrixWorld();
+        let ext = 0;
+        corners.forEach((c) => {
+          const v = c.clone().project(this.camera);
+          ext = Math.max(ext, Math.abs(v.x), Math.abs(v.y));
+        });
+        if (!ext) break;
+        dist *= ext / 0.94;
+      }
+      this.camera.position.copy(center).add(dir.clone().multiplyScalar(dist));
+      this.camera.lookAt(center);
+      this.camera.updateMatrixWorld();
+      this.controls.target.copy(center);
+      this.camera.updateMatrixWorld();
+    }
+    this.renderer.render(this.scene, this.camera);
+
+    const out = document.createElement('canvas');
+    out.width = W;
+    out.height = SHOT + FOOT;
+    const ctx = out.getContext('2d');
+    ctx.drawImage(this.canvas, 0, 0, W, SHOT, 0, 0, W, SHOT);
+
+    const m = this.town.metrics || {};
+    const score = m.score || {};
+    const title = this.town.meta?.title || '未命名小镇';
+    const today = new Date();
+    const date = `${today.getFullYear()}.${String(today.getMonth() + 1).padStart(2, '0')}.${String(today.getDate()).padStart(2, '0')}`;
+
+    // 底部信息带
+    const grad = ctx.createLinearGradient(0, SHOT - 90, 0, SHOT);
+    grad.addColorStop(0, 'rgba(12, 10, 7, 0)');
+    grad.addColorStop(1, 'rgba(12, 10, 7, 0.55)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, SHOT - 90, W, 90);
+    ctx.fillStyle = '#131009';
+    ctx.fillRect(0, SHOT, W, FOOT);
+    ctx.fillStyle = '#d5a35c';
+    ctx.fillRect(0, SHOT, W, 3);
+
+    const sans = '"PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif';
+    const serif = '"Songti SC", "SimSun", "Noto Serif SC", serif';
+
+    ctx.fillStyle = '#f4efe4';
+    ctx.font = `600 58px ${serif}`;
+    ctx.fillText(title, 72, SHOT + 92);
+    ctx.fillStyle = '#a2957e';
+    ctx.font = `400 24px ${sans}`;
+    ctx.fillText(`镇域 ${this.town.site?.width || 0}×${this.town.site?.depth || 0}m · ${date}`, 74, SHOT + 130);
+
+    const cells = [
+      ['地块', `${m.plots || 0}`],
+      ['人口', `${m.population || 0}`],
+      ['店铺', `${m.shops || 0}`],
+      ['总建面', `${Math.round(m.gfa || 0).toLocaleString()}㎡`],
+      ['密度', `${Math.round((m.coverage || 0) <= 1 ? (m.coverage || 0) * 100 : m.coverage || 0)}%`],
+    ];
+    let x = 74;
+    cells.forEach(([label, value]) => {
+      ctx.fillStyle = '#d5a35c';
+      ctx.font = `500 28px ${sans}`;
+      ctx.fillText(value, x, SHOT + 190);
+      ctx.fillStyle = '#7d7362';
+      ctx.font = `400 19px ${sans}`;
+      ctx.fillText(label, x, SHOT + 216);
+      x += 168;
+    });
+
+    // 右侧宜居评级圆环
+    const cx = W - 130;
+    const cy = SHOT + 140;
+    const val = Math.max(0, Math.min(100, Number(score.score) || 0));
+    ctx.beginPath();
+    ctx.arc(cx, cy, 58, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(213, 163, 92, 0.22)';
+    ctx.lineWidth = 6;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, cy, 58, -Math.PI / 2, -Math.PI / 2 + (Math.PI * 2 * val) / 100);
+    ctx.strokeStyle = '#d5a35c';
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#f4efe4';
+    ctx.font = `600 40px ${sans}`;
+    ctx.fillText(`${val}`, cx, cy + 6);
+    ctx.fillStyle = '#a2957e';
+    ctx.font = `400 17px ${sans}`;
+    ctx.fillText(`${score.grade || '-'} 级 · 宜居`, cx, cy + 34);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#5c5344';
+    ctx.font = `400 18px ${sans}`;
+    ctx.fillText('筑野 ARCHI-AGENT · 本地大模型驱动的建筑设计智能体', 72, SHOT + 258);
+
+    const url = out.toDataURL('image/png');
+    this.renderer.setSize(oldSize.x, oldSize.y, false);
+    this.camera.aspect = oldAspect;
+    this.camera.updateProjectionMatrix();
+    this.camera.position.copy(oldPos);
+    this.camera.quaternion.copy(oldQuat);
+    if (oldTarget && this.controls) {
+      this.controls.target.copy(oldTarget);
+      this.controls.update();
+    }
+    this.renderer.render(this.scene, this.camera);
+    return url;
+  }
+
+  /** 四时图：同一机位依次拍 日 / 黄昏 / 夜 / 雪，拼成 2×2 对比图。 */
+  exportSeasons() {
+    if (!this.town) return null;
+    const W = 880;
+    const H = 600;
+    const GAP = 10;
+    const PAD = 34;
+    const HEAD = 86;
+    const oldSize = this.renderer.getSize(new THREE.Vector2());
+    const oldAspect = this.camera.aspect;
+    const oldPos = this.camera.position.clone();
+    const oldQuat = this.camera.quaternion.clone();
+    const oldTarget = this.controls?.target?.clone();
+    const oldTime = this.timeOfDay;
+    const oldWeather = this.weather;
+    const oldSnow = this.env.snowCover;
+    const oldWet = this.env.wet;
+
+    this.renderer.setSize(W, H, false);
+    this.camera.aspect = W / H;
+    this.camera.updateProjectionMatrix();
+    if (this.controls?.target) {
+      this.controls.target.set(0, 3, 0);
+      this.camera.lookAt(0, 3, 0);
+      this.controls.update();
+    }
+
+    const states = [
+      { time: 'day', weather: 'clear', snow: 0, label: '白露 · 日', sub: 'CLEAR DAY' },
+      { time: 'dusk', weather: 'clear', snow: 0, label: '薄暮 · 黄昏', sub: 'DUSK' },
+      { time: 'night', weather: 'clear', snow: 0, label: '灯火 · 夜', sub: 'NIGHT' },
+      { time: 'day', weather: 'snow', snow: 1, label: '初雪 · 冬', sub: 'SNOW' },
+    ];
+    const shots = [];
+    states.forEach((s) => {
+      this.env.setTime(s.time, Math.max(this.town.site.width, this.town.site.depth) * 0.85);
+      this.env.setWeather(s.weather);
+      this.env.snowCover = s.snow;
+      this.env.applySnowCover();
+      this.env.wet = s.weather === 'rain' ? 1 : 0;
+      this.env.applyWet();
+      if (this.nightGroup) {
+        this.nightGroup.visible = s.time !== 'day';
+        this.nightGroup.children.forEach((l) => {
+          if (l.isPointLight) l.intensity = s.time === 'night' ? 5.5 : 0;
+          else if (l.material) l.material.opacity = s.time === 'night' ? 0.55 : 0.18;
+        });
+      }
+      this.renderer.render(this.scene, this.camera);
+      const c = document.createElement('canvas');
+      c.width = W;
+      c.height = H;
+      c.getContext('2d').drawImage(this.canvas, 0, 0, W, H, 0, 0, W, H);
+      shots.push({ ...s, canvas: c });
+    });
+
+    const out = document.createElement('canvas');
+    out.width = W * 2 + GAP + PAD * 2;
+    out.height = HEAD + H * 2 + GAP + PAD;
+    const ctx = out.getContext('2d');
+    ctx.fillStyle = '#0f1216';
+    ctx.fillRect(0, 0, out.width, out.height);
+
+    const sans = '"PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif';
+    const serif = '"Songti SC", "SimSun", "Noto Serif SC", serif';
+    const title = this.town.meta?.title || '未命名小镇';
+    ctx.fillStyle = '#efe8db';
+    ctx.font = `600 34px ${serif}`;
+    ctx.fillText(`${title} · 四时`, PAD, 46);
+    const m = this.town.metrics || {};
+    ctx.fillStyle = '#8b929a';
+    ctx.font = `400 15px ${sans}`;
+    ctx.fillText(`ARCHI-AGENT / ${m.plots || 0} 地块 · ${Math.round(m.gfa || 0).toLocaleString()}㎡ · 宜居 ${m.score?.score ?? '-'} ${m.score?.grade ?? ''}`, PAD, 70);
+
+    shots.forEach((s, i) => {
+      const x = PAD + (i % 2) * (W + GAP);
+      const y = HEAD + Math.floor(i / 2) * (H + GAP);
+      ctx.drawImage(s.canvas, x, y);
+      const g = ctx.createLinearGradient(x, y + H - 90, x, y + H);
+      g.addColorStop(0, 'rgba(8,10,12,0)');
+      g.addColorStop(1, 'rgba(8,10,12,0.62)');
+      ctx.fillStyle = g;
+      ctx.fillRect(x, y + H - 90, W, 90);
+      ctx.fillStyle = '#f3ede1';
+      ctx.font = `500 22px ${sans}`;
+      ctx.fillText(s.label, x + 20, y + H - 26);
+      ctx.fillStyle = 'rgba(240,235,225,0.55)';
+      ctx.font = `400 11px ${sans}`;
+      ctx.fillText(s.sub, x + 20, y + H - 54);
+    });
+
+    const url = out.toDataURL('image/png');
+
+    this.env.snowCover = oldSnow;
+    this.env.wet = oldWet;
+    this.env.applySnowCover();
+    this.env.applyWet();
+    this.timeOfDay = oldTime;
+    this.weather = oldWeather;
+    this.applyTimeOfDay(oldTime);
+    this.env.setWeather(oldWeather);
+    this.renderer.setSize(oldSize.x, oldSize.y, false);
+    this.camera.aspect = oldAspect;
+    this.camera.updateProjectionMatrix();
+    this.camera.position.copy(oldPos);
+    this.camera.quaternion.copy(oldQuat);
+    if (oldTarget && this.controls) {
+      this.controls.target.copy(oldTarget);
+      this.controls.update();
+    }
+    this.renderer.render(this.scene, this.camera);
+    return url;
+  }
+
   // ------------------------------------------------------------- selection
   /** additive=true 时按 Shift 多选：点中已选的反选，未选的追加。 */
   setSelected(id, { additive = false } = {}) {
@@ -1424,6 +2177,7 @@ export class TownViewer {
       this.selectedId = id;
     }
     this.drawSelection();
+    if (this.hoverId) this.setHover(this.hoverId);
     return [...(this.town?.plots || []), this.town?.landmark].filter(Boolean).find((p) => p && p.id === id) || null;
   }
 
@@ -1479,6 +2233,34 @@ export class TownViewer {
     if (!group.children.length) return;
     this.highlight = group;
     this.root.add(group);
+  }
+
+  /** 列表悬停预览：单独一层描边，不干扰选中框 */
+  setHover(id) {
+    this.hoverId = id || null;
+    if (this.hoverFrame) {
+      this.hoverFrame.traverse?.((o) => {
+        o.geometry?.dispose?.();
+        o.material?.dispose?.();
+      });
+      this.hoverFrame.removeFromParent();
+      this.hoverFrame = null;
+    }
+    if (!id) return;
+    const plot = [...(this.town?.plots || []), this.town?.landmark].filter(Boolean).find((p) => p && p.id === id);
+    if (!plot || (this.selectedIds && this.selectedIds.has(id))) return;
+    const w = Math.max(plot.lot?.w || 8, plot.building?.w || 6) + 1;
+    const d = Math.max(plot.lot?.d || 10, plot.building?.d || 6) + 1;
+    const h = (plot.building?.wallH || plot.building?.floors * 3 || 6) + 2.8;
+    const frame = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(w, h, d)),
+      new THREE.LineBasicMaterial({ color: 0xbfe0ff, transparent: true, opacity: 0.8, depthTest: false }),
+    );
+    frame.position.set(plot.x, h / 2, plot.z);
+    frame.rotation.y = plot.rotation || 0;
+    frame.renderOrder = 29;
+    this.hoverFrame = frame;
+    this.root.add(frame);
   }
 
   pickAt(event) {
@@ -1557,12 +2339,144 @@ export class TownViewer {
       this.controls.update();
     }
     this.stepLife(dt);
-    this.stepWeather(dt);
+    this.stepBirds(dt);
+    this.stepFoam(dt);
+    this.stepPuddles();
+    this.stepTracks();
+    this.stepRidges();
+    this.env?.update(dt);
     this.renderer.render(this.scene, this.camera);
+  }
+
+  // 雨后水洼：街道上随机分布的浅镜面，映天色；只在湿地面时显出来
+  buildPuddles(town, parent) {
+    const streets = town.streets || [];
+    if (!streets.length) return;
+    const mat = new THREE.MeshBasicMaterial({
+      map: puddleTexture(), color: '#ffffff', transparent: true, opacity: 0, depthWrite: false, fog: true,
+    });
+    this.puddleMat = mat;
+    this.puddles = [];
+    const geo = new THREE.CircleGeometry(1, 12);
+    streets.forEach((s, si) => {
+      const len = Math.hypot(s.x2 - s.x1, s.z2 - s.z1) || 1;
+      const n = Math.min(9, Math.max(3, Math.round(len / 14)));
+      for (let i = 0; i < n; i += 1) {
+        const t = (i + 0.35 + Math.random() * 0.3) / n;
+        const x = s.x1 + (s.x2 - s.x1) * t + (Math.random() - 0.5) * (s.width || 4) * 0.5;
+        const z = s.z1 + (s.z2 - s.z1) * t + (Math.random() - 0.5) * (s.width || 4) * 0.5;
+        const m = new THREE.Mesh(geo, mat);
+        m.rotation.x = -Math.PI / 2;
+        m.rotation.z = Math.random() * Math.PI;
+        m.scale.set(1.8 + Math.random() * 2.2, 0.9 + Math.random() * 1.0, 1);
+        m.position.set(x, 0.046 + si * 0.0006, z);
+        m.renderOrder = 2;
+        parent.add(m);
+        this.puddles.push(m);
+      }
+    });
+  }
+
+  // 雪天车辙：街心两道压出来的深色轨迹，积雪覆盖时显出来
+  buildTracks(town, parent) {
+    const streets = town.streets || [];
+    if (!streets.length) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = 16;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    const grad = ctx.createLinearGradient(0, 0, 0, 64);
+    grad.addColorStop(0, 'rgba(74,82,88,0)');
+    grad.addColorStop(0.30, 'rgba(78,86,92,0.26)');
+    grad.addColorStop(0.5, 'rgba(68,76,82,0.44)');
+    grad.addColorStop(0.70, 'rgba(78,86,92,0.26)');
+    grad.addColorStop(1, 'rgba(74,82,88,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 16, 64);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.MeshBasicMaterial({
+      map: tex, transparent: true, opacity: 0, depthWrite: false, fog: true,
+    });
+    this.trackMat = mat;
+    this.tracks = [];
+    streets.forEach((s, si) => {
+      const dx = s.x2 - s.x1;
+      const dz = s.z2 - s.z1;
+      const len = Math.hypot(dx, dz) || 1;
+      const ang = Math.atan2(dz, dx);
+      const nx = -dz / len;
+      const nz = dx / len;
+      const cx = (s.x1 + s.x2) / 2;
+      const cz = (s.z1 + s.z2) / 2;
+      const lanes = s.kind === 'main' ? [-1.85, -1.05, 1.05, 1.85] : [-0.55, 0.55];
+      lanes.forEach((off) => {
+        const geo = new THREE.PlaneGeometry(len - 1.6, 0.5);
+        geo.rotateX(-Math.PI / 2);
+        const m = new THREE.Mesh(geo, mat);
+        m.rotation.y = -ang;
+        m.position.set(cx + nx * off, 0.052 + si * 0.0005, cz + nz * off);
+        m.renderOrder = 3;
+        parent.add(m);
+        this.tracks.push(m);
+      });
+    });
+  }
+
+  stepTracks() {
+    if (!this.tracks?.length || !this.trackMat) return;
+    const cover = this.env?.snowCover || 0;
+    this.trackMat.opacity = cover * 0.42;
+    const vis = cover > 0.04;
+    this.tracks.forEach((m) => { m.visible = vis; });
+  }
+
+  stepPuddles() {
+    if (!this.puddles?.length || !this.puddleMat) return;
+    const env = this.env;
+    const wet = env?.wet || 0;
+    const night = env?.timeOfDay === 'night';
+    const snow = env?.snowCover || 0;
+    this.puddleMat.opacity = Math.min(1, wet * 2) * (night ? 0.72 : 0.6) * (1 - snow * 0.9);
+    const fog = this.scene.fog?.color;
+    if (fog) {
+      // 水洼映的是天：白天偏冷灰蓝，黄昏偏暖，夜里压暗
+      const base = night ? new THREE.Color('#3c4f61') : new THREE.Color('#ffffff');
+      this.puddleMat.color.copy(base);
+      if (!night) this.puddleMat.color.lerp(fog, 0.18);
+    }
+    const vis = wet > 0.02 && snow < 0.5;
+    this.puddles.forEach((m) => { m.visible = vis; });
+
+    // 灯下湿反光：只有夜里 + 地面湿才亮起来
+    const nightOn = night || env?.timeOfDay === 'dusk';
+    this.wetGlows?.forEach((m) => {
+      m.material.opacity = nightOn ? Math.min(0.34, wet * 0.38) * (night ? 1 : 0.3) : 0;
+      m.visible = m.material.opacity > 0.01;
+    });
+  }
+
+  stepFoam(dt) {
+    // 屋顶积雪：瓦面上盖一层白，随积雪量渐显
+    if (this.mats?.snowRoof) this.mats.snowRoof.opacity = (this.env?.snowCover || 0) * 0.94;
+    if (!this.foams?.length) return;
+    this.foamTime = (this.foamTime || 0) + dt;
+    const rainy = this.env?.weather === 'rain';
+    const cover = this.env?.snowCover || 0;
+    this.foams.forEach(({ mesh, base }, i) => {
+      if (mesh.material.map) mesh.material.map.offset.x = (this.foamTime * 0.03 + i * 0.11) % 1;
+      const pulse = 0.75 + 0.25 * Math.sin(this.foamTime * 1.3 + i * 2.1);
+      mesh.material.opacity = base * pulse * (rainy ? 1.5 : 1) * (1 - cover * 0.85);
+    });
+    // 雪天岸边积雪带：石墙压顶上积一层白，水面结冰时岸边也是白的
+    this.snowShores?.forEach((m) => { m.material.opacity = cover * 0.92; m.visible = cover > 0.02; });
+    // 屋顶积雪：瓦面上盖一层白，随积雪量渐显
+    if (this.mats?.snowRoof) this.mats.snowRoof.opacity = cover * 0.94;
   }
 
   disposeTown() {
     this.stopGrowth();
+    this.disposeSurroundings();
     this.plotNodes = [];
     this.walkers = [];
     this.boats = [];
@@ -1595,6 +2509,14 @@ export class TownViewer {
       });
       this.highlight.removeFromParent();
       this.highlight = null;
+    }
+    if (this.hoverFrame) {
+      this.hoverFrame.traverse?.((o) => {
+        o.geometry?.dispose?.();
+        o.material?.dispose?.();
+      });
+      this.hoverFrame.removeFromParent();
+      this.hoverFrame = null;
     }
     if (this.townGroup) {
       this.townGroup.traverse((o) => {
@@ -1749,3 +2671,21 @@ export class TownViewer {
     this.renderer.dispose();
   }
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

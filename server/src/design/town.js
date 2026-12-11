@@ -555,7 +555,7 @@ export function varyPlot(town, plotId, seed) {
     yard: round2(Math.max(1.8, lotD - bd - 2.4)),
   };
   plot.roof = { ...plot.roof, pitch, ridge: rng() > 0.74 ? 'z' : 'x' };
-  plot.area = { footprint: round1(bw * bd), gfa: round1(bw * bd * floors) };
+  plot.area = { footprint: round1(bw * bd), gfa: plotGfa(plot) };
   plot.seed = seed;
   town.metrics = townMetrics(town);
   return plot;
@@ -603,6 +603,11 @@ export function updatePlot(town, plotId, patch = {}) {
     // 批量时可指定固定朝向，单栋不带参数则翻转
     const want = patch.ridge === 'x' || patch.ridge === 'z' ? patch.ridge : null;
     plot.roof = { ...plot.roof, ridge: want || (plot.roof.ridge === 'z' ? 'x' : 'z') };
+  } else if (op === 'arcade') {
+    // 临街骑楼：沿街面加柱廊檐廊，批量可显式指定加/拆
+    const next = typeof patch.on === 'boolean' ? patch.on : !plot.arcade;
+    if (next) plot.arcade = true;
+    else delete plot.arcade;
   } else {
     return { error: '不支持的操作' };
   }
@@ -616,9 +621,17 @@ export function updatePlot(town, plotId, patch = {}) {
     * Math.tan(((plot.roof.pitch || 30) * Math.PI) / 180));
   b.rise = rise;
   b.height = round2(b.wallH + rise);
-  plot.area = { footprint: round1(b.w * b.d), gfa: round1(b.w * b.d * b.floors) };
+  plot.area = { footprint: round1(b.w * b.d), gfa: plotGfa(plot) };
   town.metrics = townMetrics(town);
   return { ok: true, plot };
+}
+
+/** 骑楼廊道按一半面积计入建面，保持指标与几何同源。 */
+export function plotGfa(plot) {
+  const b = plot.building || {};
+  const base = (b.w || 0) * (b.d || 0) * (b.floors || 1);
+  const arcade = plot.arcade ? (b.w || 0) * 1.9 * 0.5 : 0;
+  return round1(base + arcade);
 }
 
 /** 批量编辑：同一操作作用到多块地，指标只在最后重算一次。 */

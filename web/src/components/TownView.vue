@@ -25,6 +25,10 @@
       </div>
 
       <div class="overlay top-right">
+        <div class="history">
+          <button class="hbtn" :disabled="!canUndo" title="撤销 Ctrl+Z" @click="$emit('undo')">↺</button>
+          <button class="hbtn" :disabled="!canRedo" title="重做 Ctrl+Shift+Z" @click="$emit('redo')">↻</button>
+        </div>
         <div class="seg">
           <button :class="{ on: view === 'iso' && !walking }" @click="setView('iso')">轴测</button>
           <button :class="{ on: view === 'top' && !walking }" @click="setView('top')">总平面</button>
@@ -63,7 +67,8 @@
             <button class="export" @click="playGrowth">生长演示</button>
             <button class="export" @click="exportGlb">导出 GLB</button>
             <button class="export" @click="exportPlan">导出总平</button>
-            <button class="export" @click="exportShot">导出图片</button>
+            <button class="export" @click="exportCard">出图名片</button>
+            <button class="export" @click="exportSeasons">四时图</button>
           </div>
         </div>
       </div>
@@ -75,12 +80,13 @@
       <div v-if="selected" class="overlay plot-card">
         <span class="tag">{{ selected.kindLabel }}</span>
         <h4>{{ selected.id }} · {{ selected.building.floors }} 层</h4>
-        <p>{{ selected.building.w }}×{{ selected.building.d }}m · 屋顶 {{ selected.roof.pitch }}° · {{ selected.area.gfa }}㎡</p>
+        <p>{{ selected.building.w }}×{{ selected.building.d }}m · 屋顶 {{ selected.roof.pitch }}° · {{ selected.area.gfa }}㎡<span v-if="selected.arcade"> · 骑楼</span></p>
         <div class="mini-row">
           <button class="mini" @click="$emit('edit', { plotId: selected.id, patch: { op: 'floors', delta: 1 } })">加层</button>
           <button class="mini" @click="$emit('edit', { plotId: selected.id, patch: { op: 'floors', delta: -1 } })">减层</button>
           <button class="mini" @click="$emit('edit', { plotId: selected.id, patch: { op: 'ridge' } })">换脊</button>
         </div>
+        <button class="mini wide" @click="$emit('edit', { plotId: selected.id, patch: { op: 'arcade' } })">{{ selected.arcade ? '拆骑楼' : '加骑楼' }}</button>
         <button class="mini wide" @click="$emit('regenerate', selected.id)">换一栋形态</button>
       </div>
     </template>
@@ -96,9 +102,11 @@ const props = defineProps({
   detail: { type: String, default: 'mid' },
   selectedId: { type: String, default: null },
   selectedIds: { type: Array, default: () => [] },
+  canUndo: { type: Boolean, default: false },
+  canRedo: { type: Boolean, default: false },
   propCatalog: { type: Array, default: () => [] },
 });
-const emit = defineEmits(['viewer', 'select', 'regenerate', 'edit', 'place', 'clearProps', 'removeProp']);
+const emit = defineEmits(['viewer', 'select', 'regenerate', 'edit', 'place', 'clearProps', 'removeProp', 'undo', 'redo', 'flash']);
 
 const canvas = ref(null);
 const view = ref('iso');
@@ -262,13 +270,26 @@ async function exportGlb() {
   }
 }
 
-function exportShot() {
+function exportCard() {
   if (!viewer) return;
-  const url = viewer.exportImage();
+  const url = viewer.exportCard();
+  if (!url) return;
   const a = document.createElement('a');
   a.href = url;
-  a.download = `town-${Date.now()}.png`;
+  a.download = `town-card-${Date.now()}.png`;
   a.click();
+  emit('flash', '已出图：小镇名片（含镇名与宜居评级）');
+}
+
+function exportSeasons() {
+  if (!viewer) return;
+  const url = viewer.exportSeasons();
+  if (!url) return;
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `town-seasons-${Date.now()}.png`;
+  a.click();
+  emit('flash', '已出图：四时对照（日 / 黄昏 / 夜 / 雪）');
 }
 </script>
 
@@ -288,7 +309,7 @@ canvas { display: block; width: 100%; height: 100%; }
 
 .overlay { position: absolute; z-index: 2; }
 .top-left { top: 16px; left: 18px; }
-.top-right { top: 16px; right: 18px; }
+.top-right { top: 16px; right: 18px; display: flex; align-items: center; gap: 8px; }
 .bottom-left { left: 18px; bottom: 16px; right: 18px; }
 .bottom-right { right: 18px; bottom: 74px; }
 
@@ -300,6 +321,11 @@ canvas { display: block; width: 100%; height: 100%; }
 .kicker { font-size: 10px; letter-spacing: 0.12em; color: var(--accent); }
 .scheme-title h3 { margin: 5px 0 3px; font-size: 16px; font-weight: 600; }
 .scheme-title p { margin: 0; font-size: 11px; color: #a4b1bf; }
+
+.history { display: flex; gap: 3px; padding: 3px; border-radius: 9px; background: rgba(13, 17, 22, 0.72); border: 1px solid rgba(255, 255, 255, 0.08); backdrop-filter: blur(10px); }
+.hbtn { width: 26px; height: 24px; border-radius: 7px; font-size: 14px; line-height: 1; color: #97a5b3; }
+.hbtn:hover:not(:disabled) { color: #f1e4cd; background: rgba(213, 163, 92, 0.18); }
+.hbtn:disabled { opacity: 0.3; cursor: not-allowed; }
 
 .seg {
   display: flex; padding: 3px; gap: 2px; border-radius: 9px;
@@ -323,8 +349,9 @@ canvas { display: block; width: 100%; height: 100%; }
   border: 1px solid #2c3745; white-space: nowrap;
 }
 .toggle:hover { color: #f1e4cd; border-color: rgba(213, 163, 92, 0.55); }
+.toggle:disabled { opacity: 0.32; cursor: not-allowed; }
+.toggle:disabled:hover { color: #8d9baa; border-color: #2c3745; }
 .toggle.on { color: #1a1409; background: rgba(213, 163, 92, 0.88); border-color: transparent; font-weight: 600; }
-.toggle:disabled { opacity: 0.35; }
 .sel {
   height: 24px; background: #0f151c; border: 1px solid #2c3745; border-radius: 6px;
   color: #cfdae6; font-size: 11px; padding: 0 4px;
@@ -357,4 +384,5 @@ canvas { display: block; width: 100%; height: 100%; }
 .mini-row { display: flex; gap: 4px; margin-bottom: 5px; }
 .mini-row .mini { flex: 1; padding: 5px 0; text-align: center; }
 .mini.wide { width: 100%; padding: 5px 0; text-align: center; }
+.mini.wide + .mini.wide { margin-top: 5px; }
 </style>

@@ -295,6 +295,13 @@ export const editTownPlots = async (ids, patch) =>
     body: JSON.stringify({ sid: SID, ids, ...patch }),
   });
 
+// 撤销/重做：把整份小镇快照写回
+export const restoreTown = async (town) =>
+  req('/api/town/restore', {
+    method: 'POST',
+    body: JSON.stringify({ sid: SID, town }),
+  });
+
 // 街道小品：op = add | remove | clear
 export const editTownProps = async (patch) =>
   req('/api/town/prop', {

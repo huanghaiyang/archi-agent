@@ -99,19 +99,37 @@
         <button class="ghost" :disabled="busy" @click="batch({ op: 'ridge', ridge: 'z' })">南北</button>
         <button class="ghost" :disabled="busy" @click="batch({ op: 'ridge', ridge: 'x' })">东西</button>
       </div>
+      <div v-if="selectedIds.length > 1" class="batch ridge">
+        <span>临街骑楼</span>
+        <button class="ghost" :disabled="busy" @click="batch({ op: 'arcade', on: true })">加建</button>
+        <button class="ghost" :disabled="busy" @click="batch({ op: 'arcade', on: false })">拆除</button>
+      </div>
+      <div class="filters">
+        <button
+          v-for="f in FILTERS"
+          :key="f.key"
+          class="chip"
+          :class="{ on: filter === f.key }"
+          @click="filter = f.key"
+        >{{ f.label }}<i>{{ countOf(f.key) }}</i></button>
+        <button class="chip pick" :disabled="busy || !filteredPlots.length" @click="$emit('selectMany', filteredPlots.map((p) => p.id))">全选</button>
+      </div>
       <div class="list">
         <button
-          v-for="p in town.plots"
+          v-for="p in filteredPlots"
           :key="p.id"
           :class="{ on: selectedIds.includes(p.id) }"
           @click="$emit('select', p.id, { additive: $event.shiftKey })"
+          @mouseenter="$emit('hover', p.id)"
+          @mouseleave="$emit('hover', null)"
         >
           <b>{{ String(p.index).padStart(2, '0') }}</b>
           <span>{{ p.kindLabel }}</span>
           <em>{{ p.building.floors }}F · {{ p.area.gfa }}㎡</em>
         </button>
+        <p v-if="!filteredPlots.length" class="empty">该分类下暂时没有地块</p>
       </div>
-      <div class="tip">Shift + 点击可多选地块</div>
+      <div class="tip">Shift + 点击可多选地块 · 悬停预览</div>
     </div>
 
     <div v-if="selected" class="detail">
@@ -120,7 +138,7 @@
         <div><dt>面宽 × 进深</dt><dd>{{ selected.building.w }} × {{ selected.building.d }} m</dd></div>
         <div><dt>层数 / 檐高</dt><dd>{{ selected.building.floors }}F / {{ selected.building.wallH }} m</dd></div>
         <div><dt>屋顶坡度</dt><dd>{{ selected.roof.pitch }}° · 脊向 {{ selected.roof.ridge === 'z' ? '南北' : '东西' }}</dd></div>
-        <div><dt>建筑面积</dt><dd>{{ selected.area.gfa }} ㎡</dd></div>
+        <div><dt>建筑面积</dt><dd>{{ selected.area.gfa }} ㎡<span v-if="selected.arcade" class="tag">骑楼</span></dd></div>
       </dl>
 
       <div class="ops">
@@ -130,6 +148,7 @@
         <button class="ghost" :disabled="busy" @click="edit('kind', { kind: selected.kind === 'shop' ? 'house' : 'shop' })">
           {{ selected.kind === 'shop' ? '改回民宅' : '改成店铺' }}
         </button>
+        <button class="ghost" :disabled="busy" @click="edit('arcade')">{{ selected.arcade ? '拆骑楼' : '加骑楼' }}</button>
         <button class="ghost" :disabled="busy" @click="$emit('regenerate', selected.id)">换一栋形态</button>
         <button class="ghost danger" :disabled="busy" @click="edit('remove')">清空地块</button>
       </div>
@@ -148,7 +167,29 @@ const props = defineProps({
   busy: { type: Boolean, default: false },
   detail: { type: String, default: 'mid' },
 });
-const emit = defineEmits(['generate', 'select', 'regenerate', 'edit', 'batch', 'update:detail']);
+const emit = defineEmits(['generate', 'select', 'selectMany', 'hover', 'regenerate', 'edit', 'batch', 'update:detail']);
+
+const FILTERS = [
+  { key: 'all', label: '全部' },
+  { key: 'house', label: '民居' },
+  { key: 'shop', label: '店铺' },
+  { key: 'other', label: '其他' },
+];
+const filter = ref('all');
+
+const filteredPlots = computed(() => {
+  const list = props.town?.plots || [];
+  if (filter.value === 'all') return list;
+  if (filter.value === 'other') return list.filter((p) => p.kind !== 'house' && p.kind !== 'shop');
+  return list.filter((p) => p.kind === filter.value);
+});
+
+function countOf(key) {
+  const list = props.town?.plots || [];
+  if (key === 'all') return list.length;
+  if (key === 'other') return list.filter((p) => p.kind !== 'house' && p.kind !== 'shop').length;
+  return list.filter((p) => p.kind === key).length;
+}
 
 function batch(patch) {
   emit('batch', { patch });
@@ -190,7 +231,7 @@ function submit() {
 </script>
 
 <style scoped>
-.town-panel { display: flex; flex-direction: column; min-height: 0; height: 100%; overflow-y: auto; }
+.town-panel { display: flex; flex-direction: column; min-height: 0; height: 100%; overflow-y: auto; overflow-anchor: none; }
 .head, .form, .stats, .detail, .score { flex: 0 0 auto; }
 .head { padding: 16px 16px 10px; }
 .kicker { font-size: 10px; letter-spacing: 0.22em; color: var(--accent); }
@@ -258,8 +299,20 @@ function submit() {
 .asks span.bad { color: #d99a89; }
 .asks span.bad::before { color: #c4604e; }
 
-.batch { display: flex; flex-wrap: wrap; gap: 5px; padding: 0 12px 8px; }
-.batch .ghost { margin-top: 0; flex: 1 1 calc(33% - 4px); text-align: center; padding: 5px 4px; font-size: 10.5px; }
+.tag { margin-left: 5px; padding: 0 4px; border-radius: 4px; font-size: 9px; color: #1a1409; background: rgba(213, 163, 92, 0.85); }
+.filters { display: flex; gap: 4px; padding: 0 12px 7px; }.chip {
+  flex: 1; padding: 4px 0; border-radius: 6px; font-size: 10.5px; color: #8d9baa;
+  border: 1px solid #26303c; background: #0f151c; display: inline-flex; align-items: center; justify-content: center; gap: 3px;
+}
+.chip i { font-style: normal; font-size: 9px; color: #64717f; }
+.chip.on { color: #f1e4cd; border-color: rgba(213, 163, 92, 0.55); background: rgba(213, 163, 92, 0.14); }
+.chip.on i { color: var(--accent); }
+.chip.pick { flex: 0 0 54px; color: #b7c3cf; }
+.chip.pick:hover:not(:disabled) { color: var(--accent); border-color: rgba(213, 163, 92, 0.55); }
+.chip:disabled { opacity: 0.4; }
+.empty { margin: 12px 0; text-align: center; font-size: 11px; color: #6f7c8a; }
+
+.batch { display: flex; flex-wrap: wrap; gap: 5px; padding: 0 12px 8px; }.batch .ghost { margin-top: 0; flex: 1 1 calc(33% - 4px); text-align: center; padding: 5px 4px; font-size: 10.5px; }
 .batch.ridge { align-items: center; }
 .batch.ridge span { font-size: 10px; color: #7f8d9c; letter-spacing: 0.08em; }
 .batch.ridge .ghost { flex: 0 1 68px; }

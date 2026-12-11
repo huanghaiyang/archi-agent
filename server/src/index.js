@@ -430,6 +430,17 @@ const server = http.createServer(async (req, res) => {
       saveTown(sid, town);
       return json(res, 200, { ok: true, town, themes: TOWN_THEME_LIST });
     }
+    // 撤销/重做：前端回放整份小镇快照，指标按当前算法重算
+    if (p === '/api/town/restore' && method === 'POST') {
+      const body = await readBody(req);
+      const sid = body.sid || 'demo';
+      const town = body.town;
+      if (!town || !Array.isArray(town.plots)) return json(res, 400, { error: '快照无效' });
+      town.metrics = townMetrics(town);
+      saveTown(sid, town);
+      return json(res, 200, { ok: true, town });
+    }
+
     if (p === '/api/town/plots' && method === 'POST') {
       const body = await readBody(req);
       const sid = body.sid || 'demo';
